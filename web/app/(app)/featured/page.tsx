@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ContentCard } from "@/components/ContentGrid";
+import ContentGrid from "@/components/ContentGrid";
 import { currentSession } from "@/lib/account";
 import { findPost } from "@/lib/content";
 import { featuredCollections, isAdmin, staffPicks, type StaffPick } from "@/lib/featured";
@@ -14,17 +14,10 @@ async function resolve(picks: StaffPick[]): Promise<{ pick: StaffPick; post: Pos
   return picks.flatMap((pick, i) => (posts[i] ? [{ pick, post: posts[i] as Post }] : []));
 }
 
+/** The picks in the same columns as the Home feed (no row gaps), each with its note. */
 function Grid({ items }: { items: { pick: StaffPick; post: Post }[] }) {
-  return (
-    <div className="grid grid-cols-1 gap-x-4 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
-      {items.map(({ pick, post }) => (
-        <div key={post.id}>
-          <ContentCard post={post} />
-          {pick.note && <p className="mt-2 pl-12 text-sm italic leading-relaxed text-foreground/80">&ldquo;{pick.note}&rdquo;</p>}
-        </div>
-      ))}
-    </div>
-  );
+  const notes = new Map(items.flatMap(({ pick, post }) => (pick.note ? [[post.id, pick.note] as const] : [])));
+  return <ContentGrid posts={items.map((i) => i.post)} notes={notes} />;
 }
 
 /** Featured: the team's picks, then each collection the admins have made. */
