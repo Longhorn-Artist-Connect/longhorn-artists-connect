@@ -545,6 +545,8 @@ type Profile = {
   roles: string[];
   /** The profile's school as stored ("University of Southern California"); empty for early UT accounts. */
   school?: string;
+  /** A teacher's account (schoolRole "Professor": an educator at sign-up, or a staff email). */
+  isTeacher?: boolean;
 };
 
 /** A name as a lookup key: case, accents, punctuation and extra spaces don't matter. */
@@ -553,7 +555,7 @@ const nameKey = (name: string) =>
 
 async function profiles(): Promise<{ byID: Map<string, Profile>; byName: Map<string, Profile>; schoolByName: Map<string, string>; duplicates: Set<string>; complete: boolean }> {
   // Only the fields used here: profiles also hold bios, links and more that no list needs.
-  const loaded = await tryQuery("UserProfile", ["firstName", "lastName", "profileImage", "userTypes", "school"]);
+  const loaded = await tryQuery("UserProfile", ["firstName", "lastName", "profileImage", "userTypes", "school", "schoolRole"]);
   const records = loaded ?? [];
   const byID = new Map<string, Profile>();
   const nameCounts = new Map<string, number>();
@@ -568,6 +570,7 @@ async function profiles(): Promise<{ byID: Map<string, Profile>; byName: Map<str
       // The app's role tags ("Director", "Actor"...), stored as one comma-separated string.
       roles: str(r, "userTypes").split(",").map((t) => t.trim()).filter(Boolean),
       school: str(r, "school"),
+      isTeacher: str(r, "schoolRole") === "Professor",
     };
     byID.set(r.recordName, profile);
   }
