@@ -9,6 +9,13 @@ export const SCHOOLS = [
   { slug: "usc", name: "USC", short: "SC", mascot: "Trojans", color: "#990000", accent: "#FFCC00", logo: "/schools/usc.png" },
   { slug: "umich", name: "UMich", short: "M", mascot: "Wolverines", color: "#00274C", accent: "#FFCB05", logo: "/schools/umich.png" },
   { slug: "tamu", name: "Texas A&M", short: "A&M", mascot: "Aggies", color: "#500000", accent: "#ffffff", logo: "/schools/tamu.svg" },
+  { slug: "calpoly-slo", name: "Cal Poly SLO", short: "Cal Poly", mascot: "Mustangs", color: "#154734", accent: "#BD8B13", logo: "/schools/calpoly-slo.png" },
+  { slug: "ohio-state", name: "Ohio State", short: "OSU", mascot: "Buckeyes", color: "#ba0c2f", accent: "#a7b1b7", logo: "/schools/ohio-state.png" },
+  { slug: "uva", name: "UVA", short: "UVA", mascot: "Cavaliers", color: "#232D4B", accent: "#E57200", logo: "/schools/uva.png" },
+  { slug: "ucsb", name: "UC Santa Barbara", short: "UCSB", mascot: "Gauchos", color: "#003660", accent: "#FEBC11", logo: "/schools/ucsb.png" },
+  { slug: "bu", name: "Boston University", short: "BU", mascot: "Terriers", color: "#CC0000", accent: "#ffffff", logo: "/schools/bu.png" },
+  { slug: "northwestern", name: "Northwestern", short: "NU", mascot: "Wildcats", color: "#4E2A84", accent: "#ffffff", logo: "/schools/northwestern.png" },
+  { slug: "nyu", name: "NYU", short: "NYU", mascot: "Violets", color: "#57068C", accent: "#ffffff", logo: "/schools/nyu.png" },
 ] as const;
 
 export type School = (typeof SCHOOLS)[number];
@@ -20,6 +27,14 @@ const SCHOOL_NAMES: Record<string, string[]> = {
   usc: ["University of Southern California", "USC"],
   umich: ["University of Michigan", "UMich", "Michigan"],
   tamu: ["Texas A&M University", "Texas A&M"],
+  "calpoly-slo": ["California Polytechnic State University, San Luis Obispo", "Cal Poly SLO", "Cal Poly", "Cal Poly San Luis Obispo"],
+  "ohio-state": ["The Ohio State University", "Ohio State University", "Ohio State", "OSU"],
+  uva: ["University of Virginia", "UVA", "Virginia"],
+  ucsb: ["University of California, Santa Barbara", "UC Santa Barbara", "UCSB"],
+  // The app stores "BU" as an account's school.
+  bu: ["Boston University", "BU"],
+  northwestern: ["Northwestern University", "Northwestern", "NU"],
+  nyu: ["New York University", "NYU"],
 };
 
 const normalized = (name: string) => name.toLowerCase().replace(/[^a-z0-9&]+/g, " ").trim();

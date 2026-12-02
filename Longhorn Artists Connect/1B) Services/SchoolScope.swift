@@ -231,9 +231,19 @@ enum SchoolScope {
         ("NYU", "nyu"),
         ("DePaul", "depaul"),
         ("BU", "bu"),
-        ("Texas A&M", "tamu")
+        ("Texas A&M", "tamu"),
+        ("Ohio State", "ohio-state"),
+        ("UVA", "uva"),
+        ("UC Santa Barbara", "ucsb"),
+        ("Northwestern", "northwestern")
     ]
 
     private static let slugsByDisplayName: [String: String] =
         Dictionary(uniqueKeysWithValues: registeredSchools.map { ($0.name, $0.slug) })
+
+    /// The registry slug for a school's display name ("Cal Poly SLO" → "calpoly-slo"),
+    /// e.g. to tell the verification service which school an alum graduated from.
+    static func slug(forDisplayName name: String) -> String? {
+        slugsByDisplayName[name]
+    }
 }

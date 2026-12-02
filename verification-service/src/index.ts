@@ -4,13 +4,17 @@
 ///   GET  /v1/health
 ///   GET  /v1/schools?q=          search the school registry
 ///   POST /v1/verify/request      { email, userRecordName } -> { pendingID, nonce }
-///   POST /v1/verify/confirm      { pendingID, code }       -> { verified, school }
+///   POST /v1/verify/confirm      { pendingID, code }       -> { verified, school, mergedWebAccount? }
+///   POST /v1/verify/merge/finish { userRecordName, webUserRecordName } -> { finished }
+///                                after the app copied a merged website profile, see src/accountMerge.ts
 ///   GET  /v1/verify/status?user= has this account been verified
 ///   POST /v1/web/session/request website sign-in (and guest email check), see src/webSession.ts
 ///   POST /v1/web/session/confirm
 ///   POST /v1/web/account/create  create an account from the website, see src/webSession.ts
+///   POST /v1/web/apple/session   website Sign in with Apple, see src/apple.ts
 ///   GET  /v1/people/listed       who's on the website's People pages (public, read by the app)
 ///   POST /v1/web/people/*         People pages, see src/people.ts
+///   POST /v1/web/alumni/*         alumni waiting for a moderator, see src/alumni.ts
 ///   POST /v1/admin/backfill-schools   one-off schoolID migration (ADMIN_TOKEN)
 ///
 /// Codes are generated and compared here and nowhere else. The client never
@@ -36,8 +40,10 @@ import { fetchUserProfile, writeVerificationRecord, clearProfileNonce } from "./
 import { runSweep } from "./sweep";
 import { runBackfill, BackfillCursor } from "./backfill";
 import { handleWebSessionRequest, handleWebSessionConfirm, handleWebAccountCreate, WEB_ACCOUNT_PREFIX } from "./webSession";
-import { mergeWebAccount } from "./accountMerge";
+import { mergeWebAccount, pendingMergeFor, isPendingMerge, finishMerge, finishPendingMerges } from "./accountMerge";
+import { handleWebAppleSession, moveAppleLink } from "./apple";
 import { handlePeople, handlePeopleListed } from "./people";
+import { ALUMNI_PENDING_KIND, alumniKindFor, alumniSchool, handleAlumni, moveAlumniReview, queueAlumniReview } from "./alumni";
 
 const CODE_TTL_SECONDS = 600; // 10 minutes
 const MAX_CODE_ATTEMPTS = 5;
@@ -62,6 +68,9 @@ export default {
             if (url.pathname === "/v1/verify/status" && request.method === "GET") {
                 return await handleStatus(url, env);
             }
+            if (url.pathname === "/v1/verify/merge/finish" && request.method === "POST") {
+                return await handleMergeFinish(request, env);
+            }
             if (url.pathname === "/v1/web/session/request" && request.method === "POST") {
                 return await handleWebSessionRequest(request, env, lookupDomain);
             }
@@ -71,11 +80,17 @@ export default {
             if (url.pathname === "/v1/web/account/create" && request.method === "POST") {
                 return await handleWebAccountCreate(request, env);
             }
+            if (url.pathname === "/v1/web/apple/session" && request.method === "POST") {
+                return await handleWebAppleSession(request, env);
+            }
             if (url.pathname === "/v1/people/listed" && request.method === "GET") {
                 return await handlePeopleListed(env);
             }
             if (url.pathname.startsWith("/v1/web/people/") && request.method === "POST") {
                 return await handlePeople(request, env, url.pathname);
+            }
+            if (url.pathname.startsWith("/v1/web/alumni/") && request.method === "POST") {
+                return await handleAlumni(request, env, url.pathname);
             }
             if (url.pathname === "/v1/admin/backfill-schools" && request.method === "POST") {
                 return await handleSchoolBackfill(request, env);
@@ -90,6 +105,7 @@ export default {
 
     async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
         ctx.waitUntil(runSweep(env));
+        ctx.waitUntil(finishPendingMerges(env));
     },
 };
 
@@ -130,6 +146,9 @@ async function handleVerifyRequest(request: Request, env: Env): Promise<Response
     // Enthusiast accounts confirm any address they control, not a school one.
     // They get no school and can't post, so the registry check doesn't apply.
     const isEnthusiast = body.purpose === "enthusiast";
+    // Alumni also confirm any address, and name the school they graduated from.
+    // They're browse-only until a moderator approves them (src/alumni.ts).
+    const isAlumni = body.purpose === "alumni";
 
     if (!email) return errorResponse("invalid_email", "That doesn't look like an email address.", 400);
     if (!userRecordName) return errorResponse("bad_request", "Missing userRecordName.", 400);
@@ -149,10 +168,15 @@ async function handleVerifyRequest(request: Request, env: Env): Promise<Response
         return errorResponse("rate_limited", "Too many attempts. Try again later.", 429);
     }
 
-    // Domain must resolve to a school in the registry (except for enthusiasts).
+    // Domain must resolve to a school in the registry (except for enthusiasts and alumni).
     const match: DomainMatch | null = isEnthusiast
         ? { schoolID: "", schoolName: "Nexus", kind: "enthusiast" }
-        : await lookupDomain(env, domain);
+        : isAlumni
+            ? await alumniSchool(env, String(body.schoolID ?? ""))
+            : await lookupDomain(env, domain);
+    if (!match && isAlumni) {
+        return errorResponse("unknown_school", "Pick the school you graduated from.", 422);
+    }
     if (!match) {
         return errorResponse(
             "unsupported_domain",
@@ -275,7 +299,10 @@ async function handleVerifyConfirm(request: Request, env: Env): Promise<Response
             .bind(pending.school_id)
             .first<{ id: string; name: string }>()
         : null;
-    const domainKind: string = pending.domain_kind ?? "student";
+    // An alum approved before (verifying again) stays approved.
+    const domainKind: string = pending.domain_kind === ALUMNI_PENDING_KIND
+        ? await alumniKindFor(env, pending.user_record_name)
+        : (pending.domain_kind ?? "student");
     const now = nowSeconds();
 
     // The website account this email belongs to, if any: merged into this app account below.
@@ -316,6 +343,11 @@ async function handleVerifyConfirm(request: Request, env: Env): Promise<Response
         ).bind(now, pendingID),
     ]);
 
+    // A new alum waits for a moderator; the address they gave helps them decide.
+    if (domainKind === ALUMNI_PENDING_KIND) {
+        await queueAlumniReview(env, pending.user_record_name, pending.school_id, pending.email_normalized ?? "");
+    }
+
     await clearProfileNonce(env, pending.user_record_name, profile).catch((error) => {
         // Non-fatal: the nonce is single-use in D1 regardless.
         console.error("nonce clear failed", error);
@@ -323,17 +355,29 @@ async function handleVerifyConfirm(request: Request, env: Env): Promise<Response
 
     // The email now opens this app account on the website too; move the website
     // account's posts, credits and connections here. Never fails the verification.
-    let merged: { rewritten: number; complete: boolean } | undefined;
+    // The website profile itself stays for now: the app reads it and copies it
+    // into its own record (which this key can't write), then calls
+    // /v1/verify/merge/finish. `userRecordName` in the reply is what tells it to.
+    let merged: { userRecordName: string; rewritten: number; complete: boolean } | undefined;
     if (webAccount) {
         try {
             const report = await mergeWebAccount(env, webAccount, pending.user_record_name);
-            merged = { rewritten: report.rewritten, complete: report.profileDeleted };
+            merged = { userRecordName: webAccount, rewritten: report.rewritten, complete: report.profileDeleted };
+            // Its Apple ID (if one signed in on the website) now opens the app account.
+            await moveAppleLink(env, webAccount, pending.user_record_name);
+            // And an alum's approval (or place in the queue) comes along.
+            await moveAlumniReview(env, webAccount, pending.user_record_name);
             if (report.errors.length) console.error(`merge ${webAccount} -> ${pending.user_record_name}:`, report.errors.slice(0, 20));
             else console.log(`merged ${webAccount} -> ${pending.user_record_name} (${report.rewritten} records)`);
         } catch (error) {
             console.error(`merge ${webAccount} -> ${pending.user_record_name} failed`, error);
-            merged = { rewritten: 0, complete: false };
+            merged = { userRecordName: webAccount, rewritten: 0, complete: false };
         }
+    } else {
+        // Verified again before the app finished an earlier merge (or that merge
+        // predates the app's copy step): name the website account so it can.
+        const pendingMerge = await pendingMergeFor(env, pending.user_record_name);
+        if (pendingMerge) merged = { userRecordName: pendingMerge.webUser, rewritten: 0, complete: false };
     }
 
     return json({
@@ -345,6 +389,44 @@ async function handleVerifyConfirm(request: Request, env: Env): Promise<Response
     });
 }
 
+// MARK: - Finish a website-account merge
+
+/// The app calls this after copying a merged website profile into its own
+/// UserProfile. Needs no ownership proof: finishMerge only deletes the website
+/// profile when the app profile has become a real account (the copy happened),
+/// and only moves website-account records to the app account they were
+/// already being merged into.
+async function handleMergeFinish(request: Request, env: Env): Promise<Response> {
+    const body = await readJSON(request);
+    if (!body) return errorResponse("bad_request", "Malformed body.", 400);
+
+    const userRecordName = String(body.userRecordName ?? "").trim();
+    const webUserRecordName = String(body.webUserRecordName ?? "").trim();
+    if (!userRecordName || !webUserRecordName.startsWith(WEB_ACCOUNT_PREFIX)) {
+        return errorResponse("bad_request", "Missing userRecordName or webUserRecordName.", 400);
+    }
+    if (await checkAllRateLimits(env, [
+        { dimension: "merge_ip", value: clientIP(request), limit: 20, windowSeconds: 3600 },
+    ])) {
+        return errorResponse("rate_limited", "Too many attempts. Try again later.", 429);
+    }
+    if (!(await isPendingMerge(env, webUserRecordName, userRecordName))) {
+        return errorResponse("not_found", "No such merge.", 404);
+    }
+
+    const result = await finishMerge(env, webUserRecordName, userRecordName);
+    switch (result.status) {
+        case "finished":
+        case "already_finished":
+            return json({ finished: true });
+        case "profile_not_ready":
+            return json({ finished: false, reason: "profile_not_ready" });
+        case "incomplete":
+            console.error(`merge ${webUserRecordName} -> ${userRecordName} still incomplete:`, result.report.errors.slice(0, 20));
+            return json({ finished: false, reason: "incomplete", rewritten: result.report.rewritten });
+    }
+}
+
 // MARK: - Status
 
 async function handleStatus(url: URL, env: Env): Promise<Response> {
@@ -352,16 +434,18 @@ async function handleStatus(url: URL, env: Env): Promise<Response> {
     if (!userRecordName) return errorResponse("bad_request", "Missing user.", 400);
 
     const row = await env.DB.prepare(
-        `SELECT school_id, verified_at, enrollment_verified_at FROM verified_emails
+        `SELECT school_id, domain_kind, verified_at, enrollment_verified_at FROM verified_emails
          WHERE user_record_name = ? AND revoked_at IS NULL`,
     )
         .bind(userRecordName)
-        .first<{ school_id: string; verified_at: number; enrollment_verified_at: number | null }>();
+        .first<{ school_id: string; domain_kind: string; verified_at: number; enrollment_verified_at: number | null }>();
 
     if (!row) return json({ verified: false });
     return json({
         verified: true,
         schoolID: row.school_id,
+        // "alumni_pending" until a moderator approves an alum (src/alumni.ts).
+        domainKind: row.domain_kind,
         verifiedAt: row.verified_at,
         enrollmentVerified: row.enrollment_verified_at != null,
     });

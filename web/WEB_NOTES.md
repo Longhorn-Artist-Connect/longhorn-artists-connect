@@ -17,7 +17,7 @@ npm run dev        # http://localhost:3000
   `CLOUDKIT_PRIVATE_KEY` instead.
 - `lib/cloudkit/client.ts` signs requests; `lib/cloudkit/content.ts` maps records to
   the site's shapes. Same rules as the app: approved only, ModerationAction removals
-  hidden, festival-bound films kept off the feed. Cached ~5 min.
+  hidden; festival-bound films show and play like any other post (website only: the app shows "Coming Soon"). Cached ~5 min.
 - Field names were read from the app code in this clone. Fields added to the app since
   this clone won't appear until they're added to `content.ts`.
 - Thumbnails' real aspect ratios are read from the image bytes (`imageSize.ts`); content
@@ -41,7 +41,59 @@ npm run dev        # http://localhost:3000
   sets a signed guest pass (`nexus_guest`, `lib/session.ts`). A pass lets someone browse, in
   production too; it is not a session and can't create or act as an account. Needs
   `verification-service` redeployed. The old unsigned `nexus_guest=1` cookie no longer works.
+- Guests (2026-11-19): a guest confirms their email ONCE per device. The pass lasts a year and
+  `proxy.ts` renews it after a week (same as sessions), so regular visitors never re-verify;
+  `/welcome` and `/guest` send anyone already in straight to Home. Sign out clears it too.
+  Guests only see Home, each school's page and posts (`guestCanSee` in `lib/session.ts`);
+  every other page redirects to Home, search only returns posts, and `/api/people` is
+  signed-in only. Guest sidebar: Home on top, then every school under "Schools" (no school
+  badge). Guest look: black and white with the launch page's glows behind Home
+  (`SchoolTheme`, `GuestGlows`); school pages keep their own colors.
+- Boston University (2026-11-19): `bu` in `lib/schools.ts` and `lib/signupSchools.ts`
+  (@bu.edu, scarlet #CC0000, Terriers), logo `public/schools/bu.png` (the Terrier on
+  scarlet). Already in the app and the verification seed.
+- Sidebar (2026-11-19): every other school is listed under "Other Schools" (no "More" dropdown);
+  only that list scrolls. Your school and the pages stay at the top, College Artists Connect and
+  your account at the bottom.
+- NYU (2026-11-20): `nyu` in `lib/schools.ts` and `lib/signupSchools.ts` (NetID@nyu.edu, violet
+  #57068C, Violets). logo `public/schools/nyu.png` (the torch on violet). Already in the app's registry, colors and icons and in the verification seed; the
+  app now offers it at sign-in again.
+- Video and audio links (2026-11-20): CloudKit's download links expire, and the post list (cached
+  up to an hour) and the browser's copy of a post page could hand the player a dead one, so videos
+  often only played after a reload. Post video/audio now point at `/media/<post>/<field>/<i>/media.mp4`
+  (`lib/cloudkit/media.ts`, `app/media/.../route.ts`), which looks up the current link (kept a
+  minute) and redirects to it. R2 uploads keep their permanent links.
+- Sidebar school order (2026-11-20): Other Schools (or Schools, for a guest) are sorted by how many
+  posts are on each school's feed, most first; ties keep the `SCHOOLS` order (`VisitorOtherSchools`).
+- Home feed (2026-11-20; replaces "Home shows every school's posts"): signed in, Home (and
+  /api/feed) shows only your own school's posts, picked like /school/<slug> (made or credited by
+  someone there). Guests have no school and still see every school. `FeedFilter.school` in
+  `lib/feedPage.ts`.
+- Alumni (2026-11-20): sign-up's "I'm an Alumni" takes any email plus the school they graduated
+  from and a class year; sign-in has "I'm an Alumni: sign in with the email I signed up with". The
+  account is "alumni_pending" (session `domainKind`, D1 and its `Verification` record) and can only
+  look around until an admin approves it on `/admin/alumni` (linked from Manage): `lib/alumni.ts`
+  blocks posting (share actions), Connect/Message and sending messages, and Share shows a "Waiting
+  for approval" note. Approval flips the Verification record to "alumni", read fresh on each try.
+  NEEDS DEPLOY: verification-service (`npm run db:init` for `alumni_reviews`, then `npm run deploy`).
+- Northwestern (2026-11-19): `northwestern` in `lib/schools.ts` and `lib/signupSchools.ts`
+  (students @u.northwestern.edu, educators @northwestern.edu; purple #4E2A84, Wildcats), logo
+  `public/schools/northwestern.png` (the N and Wildcat on purple). Also in the app (OnboardingSchool.all,
+  SchoolScope, SchoolColors, `AppIcon-Northwestern`, `otherSchools`) and the verification seed —
+  apply the seed to D1 before Northwestern addresses verify.
+- Tab icon (2026-11-19): `app/icon.png`, `app/apple-icon.png` and `app/favicon.ico` are
+  the app's new icon (`AppIcon.appiconset/Nexus.png`, the graph on the school glows).
 
+- Sign in with Apple (2026-11-19, website only; replaces "email only" below): "Continue with
+  Apple" on the welcome page and "Sign in with Apple" on /signin (`components/AppleSignIn*.tsx`).
+  `/auth/apple` → Apple → `/auth/apple/callback` (form_post) → verification-service
+  `/v1/web/apple/session`, which checks Apple's token (`lib/apple.ts`,
+  `verification-service/src/apple.ts`). The first time, the visitor gets a `nexus_apple` ticket
+  cookie and the usual school email code; confirming it links the Apple ID to the account that
+  owns the email (app or website), or to the account sign-up creates next. After that, Sign in
+  with Apple alone signs in. The app has no Apple sign-in (it uses iCloud).
+  Needs `APPLE_WEB_CLIENT_ID` (Services ID) on Vercel; `/auth` is excluded from `proxy.ts`.
+  Can't be tried on localhost: Apple only returns to the https URL registered on the Services ID.
 - Email only (2026-11-16): the Sign in with Apple button is gone. Student sign-up now has a
   "Select your school" step (`lib/signupSchools.ts`, same five schools as the app), and the
   email must be at that school's student domain (UT Austin: `@my.utexas.edu`). Checked in the
@@ -127,6 +179,13 @@ npm run dev        # http://localhost:3000
   `recipientUserIDs` (everyone else), `readByUserIDs` (just the sender) and `groupName` (the
   push title); opening one adds the visitor to each unread message's `readByUserIDs`.
   The group queries fail quietly until the Production schema has those fields.
+- Group photos (2026-11-19): any member can add, change or remove a group's picture by
+  clicking its avatar in the thread header, and New message has a photo button beside the
+  group's name. Saved as the `groupPhoto` ASSET on the group's `Conversation` record
+  (`setGroupPhoto` in `lib/cloudkit/messages.ts`); shown in the conversation list and header.
+  NEEDS SCHEMA: add `groupPhoto` (Asset) to `Conversation` in Development and deploy it to
+  Production. Until then saving one shows a message, and a new group is made without it.
+  The app doesn't show these pictures yet.
 - Not yet: starting a new conversation or group, group settings (name, members, leaving),
   sending attachments, and blocked users (the app keeps those on the device only). Without
   CloudKit keys it falls back to `lib/mockConversations.ts`.
@@ -429,3 +488,41 @@ npm run dev        # http://localhost:3000
   replacing `portfolioLayout` in the notes above. `portfolioLayoutMobile` (String) also exists for the
   app's own grid sizes; nothing reads or writes it yet. The website's phone layout (one post per row)
   doesn't use it.
+
+## Profile picture required at sign-up (2026-11-19)
+- The profile step (name, major, class, tags) now starts with a required Profile Picture. Next stays
+  off until one is picked. The browser shrinks it to a JPEG (`lib/preparePhoto.ts`), the same as
+  Edit profile.
+- It's sent with the other details (`NewAccount.photo`). `createFromSession` refuses to make an
+  account without one, then saves it to `UserProfile.profileImage` right after the account is made.
+- If the upload fails, the account still exists and the visitor is signed in: they're sent back to
+  the profile step with "Your account was created, but your profile picture didn't upload. Try
+  again.", and Create account uploads just the picture.
+- Applies to `/signup`, `/signup/finish` and the mock walkthrough (which uploads nothing).
+
+## Cal Poly SLO, Ohio State, UVA, UC Santa Barbara (2026-11-19)
+- Added to `SCHOOLS` (lib/schools.ts) and `SIGNUP_SCHOOLS` (lib/signupSchools.ts), with feeds at
+  `/school/calpoly-slo`, `/school/ohio-state`, `/school/uva`, `/school/ucsb`. Email domains: calpoly.edu,
+  osu.edu, virginia.edu, ucsb.edu.
+- Their logos in `public/schools/` (calpoly-slo, ohio-state, uva, ucsb .png) are the schools' marks from
+  Aiden, on the school color like the others; UVA's is on white because its navy sabres vanish on UVA blue.
+- The app (OnboardingSchool.all, SchoolScope, SchoolColors) and `verification-service/seed/schools.sql`
+  have them too; the seed must be applied to D1 before their addresses verify.
+
+## Showcase thumbnails and Cast (2026-11-20)
+- A showcase (2+ uploaded videos, or any existing posts added) needs a **main thumbnail** (`reelThumbnail`,
+  its cover in the feeds). Each uploaded video also gets its **own thumbnail** in `reelVideoThumbnails`
+  (Asset List, same order as the videos, `reelVideo` first): the picture picked for it in the form
+  (`ClipThumbPicker`), else a frame from the video, else the main thumbnail. Saved only when there's one per video.
+- Each video row in the form has a "Title or scene" + "Actor" line (`CreditLine`, with Nexus member
+  suggestions). Saved as `reelVideoCast` / `reelVideoCastIDs` (String Lists, one entry per uploaded video,
+  "" for none). Everyone named also goes into `orderedCast` (role "Actor"), so they count as credited
+  (school feeds, portfolios, main "Performed by" credit). Added existing posts use their own thumbnail
+  and main credit.
+- Post page: `PlaylistProvider` (components/PlaylistContext.tsx) shares the playing video between
+  `VideoPlaylist` and `ShowcaseCast`. The Cast list shows who's in each video, highlights whoever is
+  playing, and clicking a row switches the player to that video. Other cast credits (a Theatre Show's)
+  show under "More Cast". Performance posts now show their `orderedCast` as "Cast" too.
+- NEEDS SCHEMA (optional, nothing fails without them; they're just left off): `reelVideoThumbnails`
+  (Asset List), `reelVideoCast` and `reelVideoCastIDs` (String List) on `ReelSubmission` in Production.
+- Not built: changing a video's thumbnail or actor when editing without re-uploading the videos.

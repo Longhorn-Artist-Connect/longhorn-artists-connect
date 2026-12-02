@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { PAGES } from "@/lib/pages";
 import { schoolForPath } from "@/lib/schools";
-import { Suspense, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { PageGlyph, RocketGlyph } from "./icons";
 
 /** Paths that belong to a main page without starting with its address. */
@@ -18,36 +18,19 @@ export const LABEL = "whitespace-nowrap leading-tight opacity-0 transition-opaci
 
 /**
  * `account` is the server-rendered Sign in button, or "Signed in as" once signed in.
+ * `school` is the slot above the main pages: Featured (VisitorFeatured), signed in only;
+ * Home shows your school's logo as its icon; `pages` is the main pages themselves (VisitorPages: all five, or only Home
+ * for a guest); `otherSchools` is every other school (OtherSchools) with its heading
+ * ("Other Schools", or "Schools" for a guest, who sees every school). A guest has no school of their own, so
+ * `school` is empty for them and Home sits at the top. Only the schools scroll: the
+ * pages stay at the top, and College Artists Connect and `account` at the bottom. `account` stays
+ * pinned at the bottom while the rest scrolls.
  *
  * The current address is only known at request time, so reading it here would block
- * prerendering on dynamic routes. The sidebar renders right away with nothing
- * highlighted, and the highlight streams in a moment later.
+ * prerendering on dynamic routes. Only the main pages (SidebarPages) read it, inside
+ * their own <Suspense>: the highlight streams in a moment later.
  */
-export default function Sidebar({ account, school, otherSchools }: { account: ReactNode; school: ReactNode; otherSchools: ReactNode }) {
-  return (
-    <Suspense fallback={<SidebarView account={account} school={school} otherSchools={otherSchools} pathname={null} />}>
-      <CurrentSidebar account={account} school={school} otherSchools={otherSchools} />
-    </Suspense>
-  );
-}
-
-function CurrentSidebar({ account, school, otherSchools }: { account: ReactNode; school: ReactNode; otherSchools: ReactNode }) {
-  return <SidebarView account={account} school={school} otherSchools={otherSchools} pathname={usePathname()} />;
-}
-
-/**
- * `school` is the server-rendered badge for the visitor's school (SchoolBadge), above the
- * main pages; `otherSchools` is every other school (OtherSchools), under "Other Schools".
- */
-function SidebarView({ account, school, otherSchools, pathname: current }: { account: ReactNode; school: ReactNode; otherSchools: ReactNode; pathname: string | null }) {
-  // `null` while the address is still streaming in: nothing is highlighted yet.
-  const known = current !== null;
-  const pathname = current ?? "";
-  const otherSchool = schoolForPath(pathname);
-  const underPage = (href: string) => [href, ...(ALSO_UNDER[href] ?? [])].some((p) => pathname === p || pathname.startsWith(`${p}/`));
-  // A post counts as Home; pages outside the sidebar, like Manage, light nothing up.
-  const onPage = (href: string) => (href === "/" ? pathname === "/" || pathname.startsWith("/post") : underPage(href));
-
+export default function Sidebar({ account, school, pages, otherSchools }: { account: ReactNode; school: ReactNode; pages: ReactNode; otherSchools: ReactNode }) {
   // The bar opens while the pointer is over it, and closes the moment something is
   // picked, staying closed until the pointer leaves and comes back.
   const [hovering, setHovering] = useState(false);
@@ -65,7 +48,9 @@ function SidebarView({ account, school, otherSchools, pathname: current }: { acc
           setHovering(false);
           setPicked(false);
         }}
-        onClickCapture={() => setPicked(true)}
+        onClickCapture={(e) => {
+          if (!(e.target as Element).closest("[data-keep-open]")) setPicked(true);
+        }}
         // Keyboard users: tabbing into the bar opens it.
         onFocus={(e) => {
           if (e.target.matches(":focus-visible")) setHovering(true);
@@ -76,46 +61,21 @@ function SidebarView({ account, school, otherSchools, pathname: current }: { acc
             setPicked(false);
           }
         }}
-        className="group/nav absolute inset-y-0 left-0 flex w-[68px] flex-col gap-1 overflow-y-auto overflow-x-hidden border-r border-border bg-background px-2 py-3 transition-[width,box-shadow] duration-200 [scrollbar-width:none] data-[open=true]:w-56 data-[open=true]:shadow-xl [&::-webkit-scrollbar]:hidden"
+        className="group/nav absolute inset-y-0 left-0 flex w-[68px] flex-col gap-1 overflow-hidden border-r border-border bg-background px-2 py-3 transition-[width,box-shadow] duration-200 data-[open=true]:w-56 data-[open=true]:shadow-xl"
       >
-        {school}
+        {/* Your school and the main pages, always in view. -mx-2/px-2 keeps the selected page's indicator (at -left-2) visible. */}
+        <div className="-mx-2 flex shrink-0 flex-col gap-1 px-2">
+          {school}
+          {pages}
+        </div>
 
-        {PAGES.map((page) => {
-          const selected = known && !otherSchool && onPage(page.href);
-          return (
-            <Link
-              key={page.href}
-              href={page.href}
-              aria-label={page.label}
-              aria-current={selected ? "page" : undefined}
-              className={`group relative flex items-center gap-4 rounded-xl px-2.5 py-3 text-base font-medium transition-colors ${
-                selected ? "bg-brand/15 text-brand" : "text-muted hover:bg-surface hover:text-foreground"
-              }`}
-            >
-              {/* Toggle indicator on the selected page */}
-              <span
-                aria-hidden
-                className={`absolute -left-2 top-1/2 h-7 w-1 -translate-y-1/2 rounded-r-full bg-brand transition-opacity ${
-                  selected ? "opacity-100" : "opacity-0"
-                }`}
-              />
-              <PageGlyph icon={page.icon} className="h-7 w-7 shrink-0" />
-              <span className={LABEL}>{page.label}</span>
-            </Link>
-          );
-        })}
-
-        <div className="mt-3 border-t border-border pt-3">
-          <p className="mb-1 h-4 whitespace-nowrap px-3 text-[11px] font-semibold uppercase tracking-wider text-muted opacity-0 transition-opacity group-data-[open=true]/nav:opacity-100">
-            Other Schools
-          </p>
+        {/* The schools: the only part that scrolls, between the pages and the bottom rows. */}
+        <div className="-mx-2 mt-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden border-t border-border px-2 pt-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {otherSchools}
         </div>
 
-        <div className="mt-3 border-t border-border pt-3">
-          <p className="mb-1 h-4 whitespace-nowrap px-3 text-[11px] font-semibold uppercase tracking-wider text-muted opacity-0 transition-opacity group-data-[open=true]/nav:opacity-100">
-            More
-          </p>
+        {/* College Artists Connect and the signed-in account (or Sign in), always in view. */}
+        <div className="flex shrink-0 flex-col gap-1 border-t border-border pt-2">
           <a
             href="https://collegeartistsconnect.org"
             target="_blank"
@@ -137,12 +97,72 @@ function SidebarView({ account, school, otherSchools, pathname: current }: { acc
               <span className={LABEL}>Launch page</span>
             </Link>
           )}
-        </div>
-
-        <div className="mt-auto flex flex-col gap-1">
           {account}
         </div>
       </nav>
     </div>
+  );
+}
+
+/**
+ * The main pages in the sidebar, under the visitor's school. `only` limits them to those
+ * addresses: a guest gets just Home (see VisitorPages). Without `pathname` it reads the
+ * address itself, so render it inside <Suspense>; the fallback passes `pathname={null}`.
+ */
+export function SidebarPages({ only, pathname: given, homeLogo }: { only?: readonly string[]; pathname?: string | null; homeLogo?: string }) {
+  return given === undefined ? (
+    <CurrentSidebarPages only={only} homeLogo={homeLogo} />
+  ) : (
+    <SidebarPagesView only={only} pathname={given} homeLogo={homeLogo} />
+  );
+}
+
+function CurrentSidebarPages({ only, homeLogo }: { only?: readonly string[]; homeLogo?: string }) {
+  return <SidebarPagesView only={only} pathname={usePathname()} homeLogo={homeLogo} />;
+}
+
+/** `homeLogo`: your school's logo, shown as Home's icon when signed in (Home is your school's feed). */
+function SidebarPagesView({ only, pathname: current, homeLogo }: { only?: readonly string[]; pathname: string | null; homeLogo?: string }) {
+  // `null` while the address is still streaming in: nothing is highlighted yet.
+  const known = current !== null;
+  const pathname = current ?? "";
+  const otherSchool = schoolForPath(pathname);
+  const underPage = (href: string) => [href, ...(ALSO_UNDER[href] ?? [])].some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  // A post counts as Home; pages outside the sidebar, like Manage, light nothing up.
+  const onPage = (href: string) => (href === "/" ? pathname === "/" || pathname.startsWith("/post") : underPage(href));
+  const shown = only ? PAGES.filter((p) => only.includes(p.href)) : PAGES;
+
+  return (
+    <>
+    {shown.map((page) => {
+      const selected = known && !otherSchool && onPage(page.href);
+      return (
+        <Link
+          key={page.href}
+          href={page.href}
+          aria-label={page.label}
+          aria-current={selected ? "page" : undefined}
+          className={`group relative flex items-center gap-4 rounded-xl px-2.5 py-3 text-base font-medium transition-colors ${
+            selected ? "bg-brand/15 text-brand" : "text-muted hover:bg-surface hover:text-foreground"
+          }`}
+        >
+          {/* Toggle indicator on the selected page */}
+          <span
+            aria-hidden
+            className={`absolute -left-2 top-1/2 h-7 w-1 -translate-y-1/2 rounded-r-full bg-brand transition-opacity ${
+              selected ? "opacity-100" : "opacity-0"
+            }`}
+          />
+          {page.href === "/" && homeLogo ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={homeLogo} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover" />
+          ) : (
+            <PageGlyph icon={page.icon} className="h-7 w-7 shrink-0" />
+          )}
+          <span className={LABEL}>{page.label}</span>
+        </Link>
+      );
+    })}
+    </>
   );
 }

@@ -255,11 +255,21 @@ backwards-compatible with an unstamped database.
 
 ### Adding a school
 
-1. Rows in `seed/schools.sql` for `schools` and `school_domains` (see Berkeley).
-2. The slug in `SchoolScope.slugsByDisplayName`.
-3. The display name in `UserProfileModel.otherSchools`.
+1. Rows in `seed/schools.sql` for `schools` and `school_domains` (see Berkeley),
+   **then apply them to the live database** — editing the file changes nothing
+   on its own:
+   ```sh
+   wrangler d1 execute lac-verification --remote --file=./seed/schools.sql
+   ```
+   Check with `GET /v1/schools?q=<name>` on the deployed Worker. (Texas A&M sat
+   in the seed file but not the database until 2026-11-19, so its addresses
+   were refused as "unsupported domain" in both the app and the website.)
+2. The slug in `SchoolScope.registeredSchools` in the app.
+3. The school and its email domains in `OnboardingSchool.all` (app) and
+   `SIGNUP_SCHOOLS` in `web/lib/signupSchools.ts` plus `SCHOOLS` in
+   `web/lib/schools.ts` (website).
 
-Skip any one of the three and the school is either unpickable, unverifiable, or
+Skip any one of these and the school is either unpickable, unverifiable, or
 its posts land in the wrong feed.
 
 ### The schoolID cross-check
@@ -304,9 +314,16 @@ full Nexus account. The flow, all in `src/webSession.ts`:
 
 The app sees these profiles like any other. Two things to know:
 
-- **Moving a website account into the app isn't built yet.** If that email is
-  then verified in the app, `/v1/verify/request` refuses with `email_on_web` and
-  a plain explanation, so nobody ends up with two accounts.
+- **Verifying that email in the app merges the website account into the app
+  account** (`src/accountMerge.ts`, added 2026-11-19). `/v1/verify/confirm`
+  rewrites the website account's posts, credits, connections and messages to
+  the iCloud account and answers with `mergedWebAccount.userRecordName`. The
+  **app** then copies the website profile into its own `UserProfile` — this
+  key can't, CloudKit answers `ACCESS_DENIED` for a record the app created —
+  and calls `/v1/verify/merge/finish`, which deletes the website profile once
+  the app profile is a real account. Merges in progress live in `web_merges`;
+  the nightly cron finishes any the app didn't (a crash, or an account the
+  person completed through Create Account instead).
 - **The app can't edit or delete these profiles** (the server key created
   them, and CloudKit only lets the creator write). Moderators change them in
   CloudKit Console, as the app's own error message already says.
@@ -318,6 +335,30 @@ It finds this Worker's key automatically. If the website uses a **different**
 CloudKit key, set that key's user record name in the `SERVER_CREATORS` var
 (comma-separated) — otherwise the sweep reports website posts as
 `creator-unverified`.
+
+## Sign in with Apple (added 2026-11-19)
+
+Website only, in `src/apple.ts`. The app keeps using the iCloud account, which
+Apple gives no way to match to an Apple ID, so the school email does the matching:
+
+- `/v1/web/apple/session` checks Apple's identity token (Apple's keys, audience
+  `APPLE_WEB_CLIENT_ID`, the website's nonce). An Apple ID already linked to an
+  account whose school email is on file signs straight in.
+- Otherwise it returns an `appleTicket`, and the website asks for the school email
+  code. `/v1/web/session/confirm` with the ticket links the Apple ID to whichever
+  account owns that email (app or website). If nobody does, the account created at
+  `/v1/web/account/create` (same ticket) gets it.
+- Conflicts (the Apple ID's account has a different email; the email's account has
+  a different Apple ID) are refused before the code is spent.
+- When the app verifies the email of a website account and merges it, the Apple ID
+  moves to the app account (`moveAppleLink` in `/v1/verify/confirm`).
+- Apple IDs are stored as an HMAC (`apple_accounts.apple_hash`). The school email
+  for Apple sign-in is stored AES-GCM encrypted under a key derived from
+  `CODE_PEPPER` (rotating the pepper means everyone enters their email once more).
+
+**Deploying it:** `npm run db:init` (adds `apple_accounts` and `apple_tickets`;
+safe to re-run), check `APPLE_WEB_CLIENT_ID` in `wrangler.toml`, then
+`npm run deploy`. Tests: `test/apple.test.ts`.
 
 ## Follow-ups, in priority order
 
@@ -346,3 +387,16 @@ CloudKit key, set that key's user record name in the `SERVER_CREATORS` var
   the sweep's date-based grandfathering is authoritative.
 - Housekeeping (pruning expired codes and rate-limit rows) is skipped when the
   sweep hits its safety abort, since it runs after the flagging stage.
+
+## Alumni (added 2026-11-20)
+
+Alumni verify **any** address they control and name the school they graduated
+from: `purpose: "alumni"` plus `schoolID` on `/v1/verify/request` (app) or
+`/v1/web/session/request` (website). Their `domain_kind` is `alumni_pending`
+(in `verified_emails` and on the `Verification` record) until an admin approves
+them on the website's `/admin/alumni`, which calls `/v1/web/alumni/decide` and
+makes them `alumni`. Pending alumni are browse-only in the app and on the website,
+and the nightly sweep treats them like enthusiasts. The queue is `alumni_reviews`
+(run `npm run db:init` once); it keeps the address they gave only until a
+decision. Later website sign-ins with that address need no school: an address
+already linked to an alum's account signs in to it. See `src/alumni.ts`.

@@ -8,7 +8,8 @@ import type { Credit, CreditGroup } from "../postDetails";
 import { imageAspect } from "./imageSize";
 import { schoolSlugForName } from "../schools";
 import { posterSource, profileImage } from "../smallImage";
-import { asset, assetChecksum, assetChecksums, assets, fileURL, fileURLs, isCloudKitConfigured, list, lookup, num, queryAll, str, type CKRecord } from "./client";
+import { mediaURL, mediaURLs } from "./media";
+import { asset, assetChecksum, assetChecksums, assets, isCloudKitConfigured, list, lookup, num, queryAll, str, type CKRecord } from "./client";
 
 /**
  * Real content from the app's public CloudKit database, mapped into the website's
@@ -64,8 +65,21 @@ function base(r: CKRecord, category: Post["category"], title: string, creator: s
     category,
     meta: when ? dateFmt.format(new Date(when)) : "",
     aspect: DEFAULT_ASPECT[category],
-    creatorProfileID: str(r, "userID") ? `UserProfile_${str(r, "userID")}` : undefined,
+    creatorProfileID: maker(r),
+    makerProfileID: maker(r),
+    editorIDs: editors(r),
   };
+}
+
+/** The account that posted it, as a profile ID. Unlike creatorProfileID, never moved to the main credit. */
+function maker(r: CKRecord): string | undefined {
+  return str(r, "userID") ? `UserProfile_${str(r, "userID")}` : undefined;
+}
+
+/** Who else the maker shared edit access with (profile IDs), when anyone. */
+function editors(r: CKRecord): string[] | undefined {
+  const ids = list(r, "editorIDs");
+  return ids.length ? ids : undefined;
 }
 
 function film(r: CKRecord): Post {
@@ -75,7 +89,7 @@ function film(r: CKRecord): Post {
     ...p,
     thumbnailUrl: asset(r, "filmThumbnail", "media.jpg"),
     duration: num(r, "filmVideoDuration"),
-    videoUrl: fileURL(r, "filmVideo", "media.mp4"),
+    videoUrl: mediaURL(r, "filmVideo", "media.mp4"),
     videoCrop: str(r, "filmVideoCrop") || undefined,
     images: [...assets(r, "filmStills", "media.jpg"), ...assets(r, "filmBTS", "media.jpg")],
     imageKeys: [...assetChecksums(r, "filmStills"), ...assetChecksums(r, "filmBTS")],
@@ -88,7 +102,7 @@ function film(r: CKRecord): Post {
       logline: str(r, "filmLogline") || undefined,
       description: str(r, "filmDescription"),
       creditGroups: groups(["Cast", credits(r, "filmCast", "filmCastIDs")], ["Crew", credits(r, "filmCrew", "filmCrewIDs")]),
-      trailerUrl: fileURL(r, "filmTrailer", "media.mp4"),
+      trailerUrl: mediaURL(r, "filmTrailer", "media.mp4"),
       submittedBy: str(r, "submittedBy"),
     },
   };
@@ -97,7 +111,7 @@ function film(r: CKRecord): Post {
 function music(r: CKRecord): Post {
   const artist = str(r, "musicArtist");
   const p = base(r, "music", str(r, "musicTitle"), artist);
-  const ext = (str(r, "musicAudioExt") || "m4a").replace(/^\./, "");
+  const ext = (str(r, "musicAudioExt") || "m4a").replace(/^\./, "").toLowerCase();
   const links = [
     ["Spotify", str(r, "musicSpotifyLink")],
     ["Apple Music", str(r, "musicAppleMusicLink")],
@@ -105,16 +119,14 @@ function music(r: CKRecord): Post {
     ["YouTube Music", str(r, "youtubeMusicLink")],
     ["SoundCloud", str(r, "soundcloudLink")],
   ].filter(([, url]) => url) as [string, string][];
-  const audioUrl = fileURL(r, "musicAudio", `media.${ext}`);
+  const audioUrl = mediaURL(r, "musicAudio", `media.${ext}`);
   // EP/Album tracks after the first, saved by the app as a parallel asset + extension list.
   const exts = list(r, "musicTrackExts");
   // Big website uploads keep R2 links instead (musicTracksURLs), already named with their extension.
   const trackLinks = list(r, "musicTracksURLs");
   const extra = trackLinks.length
-    ? fileURLs(r, "musicTracks", "media.m4a")
-    : ((r.fields["musicTracks"]?.value as { downloadURL?: string }[] | undefined) ?? []).flatMap((a, i) =>
-        a?.downloadURL ? [a.downloadURL.replace("${f}", `media.${(exts[i] || "m4a").replace(/^\./, "")}`)] : [],
-      );
+    ? mediaURLs(r, "musicTracks", "media.m4a")
+    : mediaURLs(r, "musicTracks", (i) => `media.${(exts[i] || "m4a").replace(/^\./, "").toLowerCase()}`);
   const tracks = audioUrl && extra.length ? [audioUrl, ...extra] : undefined;
   return {
     ...p,
@@ -122,7 +134,7 @@ function music(r: CKRecord): Post {
     duration: num(r, "musicAudioDuration"),
     audioUrl,
     tracks,
-    videoUrl: fileURL(r, "musicVideo", "media.mp4"),
+    videoUrl: mediaURL(r, "musicVideo", "media.mp4"),
     details: {
       byline: artist || undefined,
       genres: list(r, "musicGenres"),
@@ -142,11 +154,27 @@ function reel(r: CKRecord): Post {
   const artist = str(r, "reelArtist");
   const p = base(r, "performance", str(r, "reelTitle"), artist);
   const featured = [...list(r, "featuredWorkManual")];
-  const videoUrl = fileURL(r, "reelVideo", "media.mp4");
+  const videoUrl = mediaURL(r, "reelVideo", "media.mp4");
   // A showcase's videos after the first (website posts), with one title per video in reelVideoTitles.
-  const extra = fileURLs(r, "reelVideos", "media.mp4");
+  const extra = mediaURLs(r, "reelVideos", "media.mp4");
   const titles = list(r, "reelVideoTitles");
-  const videos = videoUrl && extra.length ? [videoUrl, ...extra].map((url, i) => ({ url, title: titles[i] ?? "" })) : undefined;
+  const playlistIDs = list(r, "reelPlaylistPostIDs");
+  // Per uploaded video: its own thumbnail and who's in it, when saved for every video.
+  const own = videoUrl ? [videoUrl, ...extra] : [];
+  const thumbs = assets(r, "reelVideoThumbnails", "media.jpg");
+  const castNames = list(r, "reelVideoCast");
+  const castIDs = list(r, "reelVideoCastIDs");
+  const aligned = (l: string[]) => l.length === own.length;
+  // A playlist of existing posts lists its own upload too (resolvePlaylists adds the rest).
+  const videos =
+    videoUrl && (extra.length || playlistIDs.length)
+      ? own.map((url, i) => ({
+          url,
+          title: titles[i] ?? "",
+          thumb: aligned(thumbs) ? thumbs[i] : undefined,
+          actor: aligned(castNames) && castNames[i] ? { name: castNames[i], profileID: castIDs[i] || undefined } : undefined,
+        }))
+      : undefined;
   return {
     ...p,
     thumbnailUrl: asset(r, "reelThumbnail", "media.jpg"),
@@ -154,13 +182,13 @@ function reel(r: CKRecord): Post {
     videoUrl,
     videoCrop: str(r, "reelVideoCrop") || undefined,
     videos,
-    playlistPostIDs: list(r, "reelPlaylistPostIDs").length ? list(r, "reelPlaylistPostIDs") : undefined,
+    playlistPostIDs: playlistIDs.length ? playlistIDs : undefined,
     details: {
       byline: artist || undefined,
       genres: [],
       kindLabel: str(r, "reelType") || undefined,
       description: str(r, "reelDescription"),
-      creditGroups: groups(["Crew", credits(r, "orderedCrew", "orderedCrewIDs")]),
+      creditGroups: groups(["Cast", credits(r, "orderedCast", "orderedCastIDs")], ["Crew", credits(r, "orderedCrew", "orderedCrewIDs")]),
       featuredWork: featured.length ? featured : undefined,
       submittedBy: str(r, "submittedBy"),
     },
@@ -214,7 +242,7 @@ function design(r: CKRecord): Post {
     duration: num(r, "designVideoDuration"),
     images,
     imageKeys: assetChecksums(r, "designImages"),
-    videoUrl: fileURL(r, "designVideo", "media.mp4"),
+    videoUrl: mediaURL(r, "designVideo", "media.mp4"),
     videoCrop: str(r, "designVideoCrop") || undefined,
     details: {
       genres: [],
@@ -254,7 +282,8 @@ function project(r: CKRecord): Project {
     crewAssembled: credits(r, "projectCrewAssembled", "projectCrewAssembledIDs"),
     writers: str(r, "writers") || undefined,
     scriptPages: num(r, "scriptPageCount") || undefined,
-    postedByProfileID: str(r, "userID") ? `UserProfile_${str(r, "userID")}` : undefined,
+    postedByProfileID: maker(r),
+    editorIDs: editors(r),
     createdAt: created(r) || undefined,
     editedAt: num(r, "lastEditedDate"),
   };
@@ -290,7 +319,8 @@ function event(r: CKRecord): NexusEvent {
       .filter((pair): pair is [number, number] => pair.length === 2 && pair.every(Number.isFinite))
       .sort((a, b) => a[0] - b[0]),
     postedBy: str(r, "submittedBy") || undefined,
-    postedByProfileID: str(r, "userID") ? `UserProfile_${str(r, "userID")}` : undefined,
+    postedByProfileID: maker(r),
+    editorIDs: editors(r),
     createdAt: created(r) || undefined,
     editedAt: num(r, "lastEditedDate"),
   };
@@ -304,12 +334,28 @@ function describeError(error: unknown): string {
 }
 
 async function safeQuery(type: string, desiredKeys?: string[]): Promise<CKRecord[]> {
-  try {
-    return await queryAll(type, 2000, desiredKeys);
-  } catch (error) {
-    // One missing or misconfigured record type shouldn't take the whole site down.
-    console.error(`[cloudkit] ${type}:`, describeError(error));
-    return [];
+  // One missing or misconfigured record type shouldn't take the whole site down.
+  return (await tryQuery(type, desiredKeys)) ?? [];
+}
+
+/** Waits between tries of a failed query: CloudKit often fails one request and answers the next. */
+const RETRY_DELAYS_MS = [400, 1200];
+
+/**
+ * Every record of a type, trying again twice if CloudKit fails. Null when it still
+ * fails, so callers can tell "none" from "couldn't load" (see getAllPosts).
+ */
+async function tryQuery(type: string, desiredKeys?: string[]): Promise<CKRecord[] | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await queryAll(type, 2000, desiredKeys);
+    } catch (error) {
+      if (attempt >= RETRY_DELAYS_MS.length) {
+        console.error(`[cloudkit] ${type}:`, describeError(error));
+        return null;
+      }
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+    }
   }
 }
 
@@ -338,7 +384,8 @@ export const POSTS_TAG = "posts";
 
 /**
  * Fills in playlists made of existing posts: each one plays its own uploaded videos, then
- * the posts it lists, under those posts' titles. Returns the IDs of every post that sits
+ * the posts it lists, under those posts' titles, and takes on those posts' school feeds.
+ * Runs after attachAvatars, which sets each post's schoolSlugs. Returns the IDs of every post that sits
  * in a playlist; those stay off the feeds (still on portfolios and at their own address).
  */
 function resolvePlaylists(posts: Post[]): Set<string> {
@@ -351,10 +398,27 @@ function resolvePlaylists(posts: Post[]): Set<string> {
       // Never another playlist, so two can't hide each other.
       return q && q.id !== p.id && q.videoUrl && !q.playlistPostIDs?.length ? [q] : [];
     });
-    if (items.length === 0) continue;
+    if (items.length === 0) {
+      // None of its posts are left: a lone upload plays as an ordinary video.
+      if (p.videos?.length === 1) p.videos = undefined;
+      continue;
+    }
     for (const q of items) inPlaylist.add(q.id);
+    // The playlist stands in for the posts it holds (they're off the feeds), so it's on the
+    // feed of every school they're on: an actor showcase with UT and USC actors shows at both.
+    p.schoolSlugs = [...new Set([...(p.schoolSlugs ?? []), ...items.flatMap((q) => q.schoolSlugs ?? [])])];
     const own = p.videos ?? (p.videoUrl ? [{ url: p.videoUrl, title: "" }] : []);
-    p.videos = [...own, ...items.map((q) => ({ url: q.videoUrl!, title: q.title, postID: q.id }))];
+    // An added post brings its own thumbnail, and its main credit is who's in it.
+    p.videos = [
+      ...own,
+      ...items.map((q) => ({
+        url: q.videoUrl!,
+        title: q.title,
+        postID: q.id,
+        thumb: q.thumbnailUrl,
+        actor: { name: q.creator, profileID: q.creatorProfileID, avatarUrl: q.creatorAvatarUrl, avatarKey: q.creatorAvatarKey },
+      })),
+    ];
     // A playlist with no upload of its own previews and opens on its first video.
     if (!p.videoUrl) {
       p.videoUrl = p.videos[0].url;
@@ -389,18 +453,26 @@ export async function postByID(id: string): Promise<Post | undefined> {
 
 export async function getAllPosts(): Promise<{ posts: Post[]; festivalBound: Set<string>; inPlaylist: Set<string> }> {
   "use cache: remote";
-  cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
   cacheTag(POSTS_TAG);
 
-  const [removed, people, films, musics, reels, photos, designs] = await Promise.all([
+  const [removed, people, ...loaded] = await Promise.all([
     removedIDs(),
     profiles(),
-    safeQuery("FilmSubmission"),
-    safeQuery("MusicSubmission"),
-    safeQuery("ReelSubmission"),
-    safeQuery("PhotographySubmission"),
-    safeQuery("DesignSubmission"),
+    tryQuery("FilmSubmission"),
+    tryQuery("MusicSubmission"),
+    tryQuery("ReelSubmission"),
+    tryQuery("PhotographySubmission"),
+    tryQuery("DesignSubmission"),
   ]);
+  const [films, musics, reels, photos, designs] = loaded.map((records) => records ?? []);
+  // When CloudKit fails even after retrying, what loaded is still shown, but kept only
+  // briefly. Without the profiles every post would count as UT's (school feeds empty out),
+  // and a missing type would drop those posts from feeds and portfolios, for up to an hour.
+  if (!people.complete || loaded.some((records) => records === null)) {
+    cacheLife({ stale: 30, revalidate: 30, expire: 300 });
+  } else {
+    cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+  }
   const ok = visible(removed);
   const festivalBound = new Set(films.filter((f) => num(f, "filmFestivalBound") === 1).map((f) => f.recordName));
   const posts = [
@@ -442,16 +514,23 @@ export async function getAllPosts(): Promise<{ posts: Post[]; festivalBound: Set
 
 export async function getDiscoverItems(): Promise<(Project | NexusEvent)[]> {
   "use cache: remote";
-  cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
   cacheTag(POSTS_TAG);
 
-  const [removed, projects, events] = await Promise.all([
+  const [removed, projects, events, people] = await Promise.all([
     removedIDs(),
     safeQuery("ProjectSubmission"),
     safeQuery("EventSubmission"),
+    profiles(),
   ]);
+  // Without the profiles every project would count as UT's, so check again soon.
+  if (!people.complete) {
+    cacheLife({ stale: 30, revalidate: 30, expire: 300 });
+  } else {
+    cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+  }
   const ok = visible(removed);
   const items = [...projects.filter(ok).map(project), ...events.filter(ok).map(event)].filter(notPlaceholder);
+  attachProjectSchools(items, people);
   const order = new Map([...projects, ...events].map((r) => [r.recordName, created(r)]));
   return items.sort((a, b) => (order.get(b.id) ?? 0) - (order.get(a.id) ?? 0));
 }
@@ -466,11 +545,18 @@ type Profile = {
   roles: string[];
   /** The profile's school as stored ("University of Southern California"); empty for early UT accounts. */
   school?: string;
+  /** A teacher's account (schoolRole "Professor": an educator at sign-up, or a staff email). */
+  isTeacher?: boolean;
 };
 
-async function profiles(): Promise<{ byID: Map<string, Profile>; byName: Map<string, Profile>; duplicates: Set<string> }> {
+/** A name as a lookup key: case, accents, punctuation and extra spaces don't matter. */
+const nameKey = (name: string) =>
+  name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+async function profiles(): Promise<{ byID: Map<string, Profile>; byName: Map<string, Profile>; schoolByName: Map<string, string>; duplicates: Set<string>; complete: boolean }> {
   // Only the fields used here: profiles also hold bios, links and more that no list needs.
-  const records = await safeQuery("UserProfile", ["firstName", "lastName", "profileImage", "userTypes", "school"]);
+  const loaded = await tryQuery("UserProfile", ["firstName", "lastName", "profileImage", "userTypes", "school", "schoolRole"]);
+  const records = loaded ?? [];
   const byID = new Map<string, Profile>();
   const nameCounts = new Map<string, number>();
   const byName = new Map<string, Profile>();
@@ -484,6 +570,7 @@ async function profiles(): Promise<{ byID: Map<string, Profile>; byName: Map<str
       // The app's role tags ("Director", "Actor"...), stored as one comma-separated string.
       roles: str(r, "userTypes").split(",").map((t) => t.trim()).filter(Boolean),
       school: str(r, "school"),
+      isTeacher: str(r, "schoolRole") === "Professor",
     };
     byID.set(r.recordName, profile);
   }
@@ -491,15 +578,24 @@ async function profiles(): Promise<{ byID: Map<string, Profile>; byName: Map<str
   // app account, until verifying that email in the app merges the two.
   const appNames = new Set([...byID.values()].filter((p) => !isWebProfile(p.id)).map((p) => p.name.toLowerCase()).filter(Boolean));
   const duplicates = new Set([...byID.values()].filter((p) => isWebProfile(p.id) && appNames.has(p.name.toLowerCase())).map((p) => p.id));
+  // Every school each name belongs to, website duplicates included.
+  const schoolsByName = new Map<string, Set<string>>();
   for (const profile of byID.values()) {
-    const key = profile.name.toLowerCase();
-    if (!key || duplicates.has(profile.id)) continue;
+    const key = nameKey(profile.name);
+    if (!key) continue;
+    schoolsByName.set(key, (schoolsByName.get(key) ?? new Set()).add(profile.school ?? ""));
+    if (duplicates.has(profile.id)) continue;
     nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
     byName.set(key, profile);
   }
   // A name shared by two people can't pick a photo, so only unique names match.
   for (const [key, count] of nameCounts) if (count > 1) byName.delete(key);
-  return { byID, byName, duplicates };
+  // A credit typed by name still puts a post on that person's school feed when every
+  // profile with that name is at the same school (e.g. someone with two accounts).
+  const schoolByName = new Map<string, string>();
+  for (const [key, schools] of schoolsByName) if (schools.size === 1) schoolByName.set(key, [...schools][0]);
+  // false when CloudKit couldn't list the profiles: everyone is missing, not just new.
+  return { byID, byName, schoolByName, duplicates, complete: loaded !== null };
 }
 
 /** A profile made on the website (UserProfile_web_<id>), not in the app. */
@@ -534,18 +630,68 @@ export async function profileImageSource(profileID: string): Promise<{ url?: str
  * Fills in profile pictures and profile links: by linked profile ID first, then by an
  * unambiguous name, so a credit typed by name still reaches that person's portfolio.
  */
+function personLookup(people: Awaited<ReturnType<typeof profiles>>) {
+  // A linked profile with no name is a blank one (e.g. an app account that never filled in
+  // its profile while the person set up a full one on the website): the name decides then.
+  const find = (id: string | undefined, name: string) => {
+    const linked = id ? people.byID.get(id) : undefined;
+    return (linked?.name ? linked : undefined) ?? people.byName.get(nameKey(name)) ?? linked;
+  };
+  // The school of a credited person: their profile's (an early app account with a name but
+  // no school is UT's), or else the one school everyone with that name is at. A blank
+  // profile (no name, e.g. an app account that never filled one in) says nothing about where
+  // someone is: posts that only point at one fall back to UT in the caller, not here.
+  const schoolOf = (person: Profile | undefined, name: string) => {
+    if (person?.name) return schoolSlugForName(person.school);
+    const key = nameKey(name);
+    if (people.schoolByName.has(key)) return schoolSlugForName(people.schoolByName.get(key));
+    return undefined;
+  };
+  return { find, schoolOf };
+}
+
+/**
+ * Which schools each project belongs to, for Discover: the school of the account that
+ * posted it, of everyone it shared edit access with, and of everyone already on its cast
+ * and crew, so a UT and USC collaboration shows at both. With nobody known it counts as
+ * UT's, like the app's early posts.
+ */
+function attachProjectSchools(items: (Project | NexusEvent)[], people: Awaited<ReturnType<typeof profiles>>) {
+  const { find, schoolOf } = personLookup(people);
+  for (const item of items) {
+    if (item.kind !== "project") continue;
+    const schools = new Set<string>();
+    const add = (id: string | undefined, name: string) => {
+      if (!id && !name) return;
+      const school = schoolOf(find(id, name), name);
+      if (school) schools.add(school);
+    };
+    add(item.postedByProfileID, item.postedBy);
+    for (const id of item.editorIDs ?? []) add(id, "");
+    for (const c of [...(item.castAssembled ?? []), ...(item.crewAssembled ?? [])]) add(c.profileID, c.name);
+    if (!schools.size) schools.add(schoolSlugForName(undefined)!);
+    item.schoolSlugs = [...schools];
+  }
+}
+
 function attachAvatars(posts: Post[], people: Awaited<ReturnType<typeof profiles>>) {
-  const find = (id: string | undefined, name: string) =>
-    (id ? people.byID.get(id) : undefined) ?? people.byName.get(name.trim().toLowerCase());
+  const { find, schoolOf } = personLookup(people);
   for (const post of posts) {
     const creator = find(post.creatorProfileID, post.creator);
     post.creatorAvatarUrl = creator?.imageUrl;
     post.creatorAvatarKey = creator?.imageKey;
     post.creatorProfileID = creator?.id ?? post.creatorProfileID;
-    // A post is on the feed of its creator's school and of every credited person's school,
-    // so a UT and USC collaboration shows on both. An unknown creator counts as UT, like the app's early posts.
+    // A post is on the feed of the school of the account that posted it, of its main
+    // credit's school and of every credited person's school, so a UT and USC collaboration
+    // shows on both. The poster always counts: a song posted under an artist name, or a film
+    // whose director has no profile, still shows at the poster's school. Only when nobody on it
+    // can be placed at a school does it count as UT, like the app's early posts.
     const schools = new Set<string>();
-    const creatorSchool = schoolSlugForName(creator?.school);
+    const posterName = post.details?.submittedBy ?? "";
+    const poster = post.makerProfileID || posterName ? find(post.makerProfileID, posterName) : undefined;
+    const posterSchool = poster || posterName ? schoolOf(poster, posterName) : undefined;
+    if (posterSchool) schools.add(posterSchool);
+    const creatorSchool = schoolOf(creator, post.creator) ?? posterSchool;
     if (creatorSchool) schools.add(creatorSchool);
     for (const group of post.details?.creditGroups ?? []) {
       for (const c of group.credits) {
@@ -553,10 +699,14 @@ function attachAvatars(posts: Post[], people: Awaited<ReturnType<typeof profiles
         c.avatarUrl = person?.imageUrl;
         c.avatarKey = person?.imageKey;
         c.profileID = person?.id ?? c.profileID;
-        const school = person ? schoolSlugForName(person.school) : undefined;
+        const school = schoolOf(person, c.name);
+        c.schoolSlug = school;
         if (school) schools.add(school);
       }
     }
+    // Nobody on it could be placed at a school: UT's, like the app's early posts.
+    if (!schools.size) schools.add(schoolSlugForName(undefined)!);
+    post.creatorSchoolSlug = creatorSchool ?? [...schools][0];
     post.schoolSlugs = [...schools];
   }
 }

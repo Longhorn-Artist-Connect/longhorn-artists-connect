@@ -5,6 +5,17 @@
  */
 export type SignupRole = "student" | "educator";
 
+/**
+ * Who someone is signing up as. Alumni use any email they control (not a school one) and
+ * the school they graduated from; a moderator approves them before they can post (lib/alumni.ts).
+ */
+export type AccountRole = SignupRole | "alumni";
+
+/** True for a well-formed address at any domain: an alum's email. */
+export function isAnyEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
 export type SignupSchool = {
   id: string;
   name: string;
@@ -51,6 +62,25 @@ export const SIGNUP_SCHOOLS: SignupSchool[] = [
     color: "#00274C", onColor: "#FFCB05", highlight: "#FFCB05", glow: 0.9 },
   { id: "tamu", name: "Texas A&M", studentDomain: "tamu.edu", educatorDomains: ["tamu.edu"], idPlaceholder: "netid", exampleNames: [],
     color: "#500000", onColor: "#ffffff", highlight: "#ffffff", glow: 0.8 },
+  { id: "calpoly-slo", name: "Cal Poly SLO", studentDomain: "calpoly.edu", educatorDomains: ["calpoly.edu"], idPlaceholder: "username", exampleNames: [],
+    color: "#154734", onColor: "#BD8B13", highlight: "#BD8B13", glow: 0.8 },
+  // Ohio State addresses are lastname.#@osu.edu for students and staff alike.
+  { id: "ohio-state", name: "Ohio State", studentDomain: "osu.edu", educatorDomains: ["osu.edu"], idPlaceholder: "lastname.#", exampleNames: [],
+    color: "#ba0c2f", onColor: "#ffffff", highlight: "#a7b1b7", glow: 0.5 },
+  // UVA addresses are computingID@virginia.edu.
+  { id: "uva", name: "UVA", studentDomain: "virginia.edu", educatorDomains: ["virginia.edu"], idPlaceholder: "computing id", exampleNames: [],
+    color: "#232D4B", onColor: "#E57200", highlight: "#E57200", glow: 0.85 },
+  { id: "ucsb", name: "UC Santa Barbara", studentDomain: "ucsb.edu", educatorDomains: ["ucsb.edu"], idPlaceholder: "netid", exampleNames: [],
+    color: "#003660", onColor: "#FEBC11", highlight: "#FEBC11", glow: 0.85 },
+  // BU students and faculty both use username@bu.edu.
+  { id: "bu", name: "Boston University", studentDomain: "bu.edu", educatorDomains: ["bu.edu"], idPlaceholder: "username", exampleNames: [],
+    color: "#CC0000", onColor: "#ffffff", highlight: "#E54444", glow: 0.55 },
+  // Northwestern students use FirstLastYear@u.northwestern.edu; faculty and staff use @northwestern.edu.
+  { id: "northwestern", name: "Northwestern", studentDomain: "u.northwestern.edu", educatorDomains: ["northwestern.edu"], idPlaceholder: "firstlastyear", exampleNames: [],
+    color: "#4E2A84", onColor: "#ffffff", highlight: "#9A7FD1", glow: 0.85 },
+  // NYU students and faculty both use NetID@nyu.edu.
+  { id: "nyu", name: "NYU", studentDomain: "nyu.edu", educatorDomains: ["nyu.edu"], idPlaceholder: "netid", exampleNames: [],
+    color: "#57068C", onColor: "#ffffff", highlight: "#A97BD6", glow: 0.85 },
 ];
 
 export const signupSchool = (id: string | undefined | null) => SIGNUP_SCHOOLS.find((s) => s.id === id);

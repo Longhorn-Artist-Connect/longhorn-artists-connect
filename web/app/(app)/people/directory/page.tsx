@@ -41,15 +41,20 @@ async function People({ searchParams }: { searchParams: PageProps<"/people/direc
     );
   }
 
-  // Your own school first, then everyone at other schools (labeled with theirs).
+  // Your own school's students first, then teachers from every school (yours first),
+  // then everyone at other schools (labeled with theirs).
   const mine = schoolForID(session?.schoolID);
   const slugOf = (p: (typeof people)[number]) => schoolSlugForName(p.school);
-  const atMine = people.filter((p) => slugOf(p) === mine.slug);
-  const atOthers = people.filter((p) => slugOf(p) !== mine.slug);
+  const teachers = people.filter((p) => p.isTeacher);
+  const others = people.filter((p) => !p.isTeacher);
+  const atMine = others.filter((p) => slugOf(p) === mine.slug);
+  const atOthers = others.filter((p) => slugOf(p) !== mine.slug);
+  const teachersInOrder = [...teachers.filter((p) => slugOf(p) === mine.slug), ...teachers.filter((p) => slugOf(p) !== mine.slug)];
 
   return (
     <>
       <Section title={mine.name} people={atMine} empty={`No one from ${mine.name} with that role yet.`} />
+      {teachersInOrder.length > 0 && <Section title="Teachers" people={teachersInOrder} showSchool />}
       {atOthers.length > 0 && <Section title="Other Schools" people={atOthers} showSchool />}
     </>
   );

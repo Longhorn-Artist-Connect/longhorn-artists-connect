@@ -91,6 +91,24 @@ CREATE TABLE IF NOT EXISTS web_account_claims (
 CREATE INDEX IF NOT EXISTS idx_web_claims_expiry ON web_account_claims(expires_at);
 
 -- ---------------------------------------------------------------------------
+-- Website accounts being merged into app accounts (src/accountMerge.ts). A row
+-- is written when the merge starts and finished_at set once the website profile
+-- is deleted. Needed because the app, not this service, copies the website
+-- profile into the iCloud account's own UserProfile (Creator-only: this key
+-- can't write it), and /v1/verify/merge/finish and the nightly cron need to
+-- know which website account belongs to which app account until then.
+-- Added 2026-11-19.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS web_merges (
+    web_user      TEXT PRIMARY KEY,         -- web_<id>
+    app_user      TEXT NOT NULL,            -- the iCloud user record name
+    requested_at  INTEGER NOT NULL,
+    finished_at   INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_merges_app ON web_merges(app_user);
+
+-- ---------------------------------------------------------------------------
 -- Completed verifications. email_hash PK + user_record_name UNIQUE together
 -- enforce one address per account AND one account per address.
 -- ---------------------------------------------------------------------------
@@ -228,3 +246,49 @@ CREATE TABLE IF NOT EXISTS featured_collection_items (
 
 CREATE INDEX IF NOT EXISTS idx_featured_collections_position ON featured_collections(position);
 CREATE INDEX IF NOT EXISTS idx_featured_items_collection ON featured_collection_items(collection_id, position);
+
+-- ---------------------------------------------------------------------------
+-- Sign in with Apple on the website (added 2026-11-19, src/apple.ts). The first
+-- Apple sign-in proves a school email too, which finds the account (app or
+-- website); the Apple ID is linked to it here, so later sign-ins need only Apple.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS apple_accounts (
+    apple_hash        TEXT PRIMARY KEY,     -- HMAC-SHA256("apple:<sub>", CODE_PEPPER)
+    user_record_name  TEXT NOT NULL UNIQUE, -- one Apple ID per account, one account per Apple ID
+    email_cipher      TEXT,                 -- the account's school email, AES-GCM (key from CODE_PEPPER);
+                                            -- lets a website Apple sign-in start a session without a code
+    linked_via        TEXT NOT NULL,        -- web (the only way today)
+    linked_at         INTEGER NOT NULL
+);
+
+-- Website: Apple confirmed, school email code still to come. Pruned by the cron.
+CREATE TABLE IF NOT EXISTS apple_tickets (
+    ticket_hash   TEXT PRIMARY KEY,         -- HMAC-SHA256("appleticket:<ticket>", CODE_PEPPER)
+    apple_hash    TEXT NOT NULL,
+    email_cipher  TEXT,                     -- set once the email is proven, for a not-yet-created account
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    used_at       INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_apple_tickets_expiry ON apple_tickets(expires_at);
+
+-- ---------------------------------------------------------------------------
+-- Alumni waiting for a moderator (src/alumni.ts). Alumni verify any email and
+-- name their school; they're browse-only ("alumni_pending" in verified_emails
+-- and on their Verification record) until approved on the website's admin
+-- pages, which sets approved_at and makes them "alumni". `email` is the address
+-- they gave, kept only until a decision so moderators can tell who they are.
+-- Added 2026-11-20.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS alumni_reviews (
+    user_record_name  TEXT PRIMARY KEY,
+    school_id         TEXT NOT NULL,
+    email             TEXT NOT NULL DEFAULT '',
+    requested_at      INTEGER NOT NULL,
+    approved_at       INTEGER,
+    approved_by       TEXT,
+    denied_at         INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_alumni_reviews_open ON alumni_reviews(approved_at, denied_at);

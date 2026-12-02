@@ -130,11 +130,14 @@ export function Masonry({
   columns,
   stackOnPhones,
   className,
+  notes,
 }: {
   posts: Post[];
   columns: number;
   stackOnPhones?: boolean;
   className: string;
+  /** A line under a card, by post ID (Featured's admin notes). */
+  notes?: Map<string, string>;
 }) {
   const order = new Map(posts.map((p, i) => [p.id, i]));
   return (
@@ -146,6 +149,9 @@ export function Masonry({
             return (
               <div key={p.id} style={{ order: n }}>
                 <ContentCard post={p} priority={n < ABOVE_THE_FOLD} />
+                {notes?.get(p.id) && (
+                  <p className="mt-2 pl-12 text-sm italic leading-relaxed text-foreground/80">&ldquo;{notes.get(p.id)}&rdquo;</p>
+                )}
               </div>
             );
           })}
@@ -155,15 +161,15 @@ export function Masonry({
   );
 }
 
-export default function ContentGrid({ posts }: { posts: Post[] }) {
+export default function ContentGrid({ posts, notes }: { posts: Post[]; notes?: Map<string, string> }) {
   if (posts.length === 0) {
     return <p className="py-20 text-center text-muted">Nothing here yet.</p>;
   }
   // Two copies instead of three: the 2-column layout doubles as the phone layout.
   return (
     <>
-      <Masonry posts={posts} columns={2} stackOnPhones className="lg:hidden" />
-      <Masonry posts={posts} columns={3} className="hidden lg:flex" />
+      <Masonry posts={posts} columns={2} stackOnPhones className="lg:hidden" notes={notes} />
+      <Masonry posts={posts} columns={3} className="hidden lg:flex" notes={notes} />
     </>
   );
 }

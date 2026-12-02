@@ -52,6 +52,10 @@ final class StudentVerificationManager {
         case school
         /// Enthusiast sign-up: any address the user controls.
         case enthusiast
+        /// Alumni: any address the user controls, plus the school they graduated
+        /// from (`schoolID`). They're browse-only until a moderator approves them on
+        /// the website (verification-service/src/alumni.ts); see `isPendingAlum`.
+        case alumni
     }
 
     /// Handle for a code that's been emailed but not yet confirmed.
@@ -97,6 +101,23 @@ final class StudentVerificationManager {
     /// The `Verification` record stores just a hash of the email, so this is
     /// nil when verification happened on another device.
     private(set) var verifiedEmail: String?
+
+    /// Set by `confirmCode` when the address belonged to an account made on the
+    /// website: that account's profile is now on this Apple ID, so onboarding
+    /// signs the person in rather than asking them to build a profile again.
+    private(set) var adoptedWebsiteProfile = false
+
+    /// True for an alum a moderator hasn't approved yet: they can look around but
+    /// not post, connect or message. Read from the `Verification` record's
+    /// `domainKind` ("alumni_pending" until approved, then "alumni") and mirrored to
+    /// UserDefaults under `pendingAlumKey`, which views gate on with @AppStorage.
+    private(set) var isPendingAlum = UserDefaults.standard.bool(forKey: StudentVerificationManager.pendingAlumKey)
+    static let pendingAlumKey = "isPendingAlum"
+
+    private func setPendingAlum(_ value: Bool) {
+        isPendingAlum = value
+        UserDefaults.standard.set(value, forKey: Self.pendingAlumKey)
+    }
 
     /// Cached so the UI isn't gated behind a network round trip at launch.
     /// Advisory only — `refreshStatus()` re-reads the authoritative record.
@@ -162,14 +183,15 @@ final class StudentVerificationManager {
 
     /// Whether verification is enforced in this build.
     ///
-    /// Development builds (the CloudKit Development environment: Xcode runs
-    /// and the simulator) skip it entirely — onboarding doesn't show the step
-    /// and `VerificationGate` stays open — so test accounts don't need a real
-    /// school address. Verifying voluntarily from Edit Profile still works,
-    /// and the moderator's test-email button still exercises the real send.
+    /// Every build talks to the Production CloudKit environment now (see
+    /// `CloudKitEnvironmentDetector`), so this is always true: onboarding shows
+    /// the step and `VerificationGate` closes for everyone, Xcode runs and the
+    /// simulator included — a test account needs a real address at one of the
+    /// schools in `OnboardingSchool.all`. Only a build pointed back at
+    /// Development would skip it, so test accounts there don't need one.
     /// Keyed on the CloudKit environment rather than `#if DEBUG` for the same
-    /// reason `CloudKitEnvironmentDetector` exists: a Debug-configured archive
-    /// on TestFlight must still enforce.
+    /// reason `CloudKitEnvironmentDetector` exists: the environment, not the
+    /// build configuration, is what decides which data the account lives in.
     static var isRequired: Bool {
         !CloudKitEnvironmentDetector.isDevelopment
     }
@@ -189,6 +211,8 @@ final class StudentVerificationManager {
             let record = try await CKContainer.default().publicCloudDatabase.record(for: recordID)
             let schoolName = (record["schoolName"] as? String) ?? "your school"
             status = .verified(schoolName: schoolName)
+            // An alum stays browse-only until a moderator approves them.
+            setPendingAlum((record["domainKind"] as? String) == "alumni_pending")
             UserDefaults.standard.set(schoolName, forKey: cacheKey)
 
             if let schoolID = (record["schoolID"] as? String), !schoolID.isEmpty {
@@ -201,6 +225,7 @@ final class StudentVerificationManager {
             // transient failure.
             if let ckError = error as? CKError, ckError.code == .unknownItem {
                 status = .unverified
+                setPendingAlum(false)
                 verifiedSchoolID = nil
                 verifiedEmail = nil
                 UserDefaults.standard.removeObject(forKey: cacheKey)
@@ -231,8 +256,9 @@ final class StudentVerificationManager {
     /// this user's own `UserProfile` record — only the account owner can do
     /// that, which is how the service proves the caller owns the account it
     /// claims at confirm time.
-    func requestCode(email: String, purpose: Purpose = .school) async throws -> PendingVerification {
-        let (pending, nonce, userRecordName) = try await sendCodeRequest(email: email, purpose: purpose)
+    /// `schoolID` is the registry slug of the school an alum graduated from (`.alumni` only).
+    func requestCode(email: String, purpose: Purpose = .school, schoolID: String? = nil) async throws -> PendingVerification {
+        let (pending, nonce, userRecordName) = try await sendCodeRequest(email: email, purpose: purpose, schoolID: schoolID)
         try await writeNonce(nonce, userRecordName: userRecordName)
         return pending
     }
@@ -250,7 +276,8 @@ final class StudentVerificationManager {
     /// moderator's test send.
     private func sendCodeRequest(
         email: String,
-        purpose: Purpose = .school
+        purpose: Purpose = .school,
+        schoolID: String? = nil
     ) async throws -> (pending: PendingVerification, nonce: String, userRecordName: String) {
         guard let baseURL = Self.baseURL else { throw VerificationError.notConfigured }
         guard let userRecordName = try? await CKContainer.default().userRecordID().recordName else {
@@ -264,6 +291,8 @@ final class StudentVerificationManager {
             let email: String
             let userRecordName: String
             let purpose: String
+            /// Alumni only: the school they graduated from.
+            let schoolID: String?
         }
         struct SchoolStub: Decodable { let id: String; let name: String }
         struct Response: Decodable {
@@ -275,7 +304,8 @@ final class StudentVerificationManager {
 
         let response: Response = try await post(
             baseURL.appendingPathComponent("v1/verify/request"),
-            body: Request(email: email, userRecordName: userRecordName, purpose: purpose.rawValue)
+            body: Request(email: email, userRecordName: userRecordName, purpose: purpose.rawValue,
+                          schoolID: purpose == .alumni ? schoolID : nil)
         )
 
         let pending = PendingVerification(
@@ -299,14 +329,25 @@ final class StudentVerificationManager {
             let pendingID: String
             let code: String
         }
-        struct Response: Decodable { let verified: Bool }
+        /// Present when this email belonged to an account made on the website,
+        /// which the service has just merged into this one.
+        struct MergedWebAccount: Decodable { let userRecordName: String }
+        struct Response: Decodable {
+            let verified: Bool
+            let mergedWebAccount: MergedWebAccount?
+        }
 
-        let _: Response = try await post(
+        adoptedWebsiteProfile = false
+        let response: Response = try await post(
             baseURL.appendingPathComponent("v1/verify/confirm"),
             body: Request(pendingID: pending.id, code: code)
         )
 
         await refreshStatus()
+
+        if let web = response.mergedWebAccount {
+            await adoptWebsiteAccount(web.userRecordName)
+        }
 
         // The service only answers 2xx once it has written the record, so if
         // the read-back missed it (propagation lag, flaky network), trust the
@@ -317,6 +358,42 @@ final class StudentVerificationManager {
         }
         verifiedEmail = pending.email
         UserDefaults.standard.set(pending.email, forKey: emailCacheKey)
+    }
+
+    // MARK: - Website accounts
+
+    /// Finishes moving a website account onto this Apple ID. The service has
+    /// already moved its posts and connections; the profile itself is copied
+    /// here, because only this device may write our `UserProfile` record. Then
+    /// the service is told, so it can delete the website profile. If that call
+    /// fails, the service's nightly job finishes the merge instead.
+    private func adoptWebsiteAccount(_ webUserRecordName: String) async {
+        guard await UserProfileModel().adoptWebsiteProfile(webUserRecordName: webUserRecordName) else { return }
+        adoptedWebsiteProfile = true
+
+        var userRecordName = CloudKitManager.shared.userRecordID?.recordName
+        if userRecordName == nil {
+            userRecordName = try? await CKContainer.default().userRecordID().recordName
+        }
+        guard let baseURL = Self.baseURL, let userRecordName else { return }
+
+        struct Request: Encodable {
+            let userRecordName: String
+            let webUserRecordName: String
+        }
+        struct Response: Decodable { let finished: Bool }
+
+        do {
+            let result: Response = try await post(
+                baseURL.appendingPathComponent("v1/verify/merge/finish"),
+                body: Request(userRecordName: userRecordName, webUserRecordName: webUserRecordName)
+            )
+            print(result.finished
+                  ? "✅ Website account \(webUserRecordName) merged into this account"
+                  : "ℹ️ Website account \(webUserRecordName) merge will finish overnight")
+        } catch {
+            print("⚠️ Couldn't finish website account merge: \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Ownership proof
