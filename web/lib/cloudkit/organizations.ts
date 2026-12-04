@@ -22,7 +22,7 @@ export type OrgOverride = { description?: string; imageUrl?: string };
 
 export async function getOrgOverrides(): Promise<Record<string, OrgOverride>> {
   "use cache: remote";
-  cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+  cacheLife({ stale: 60, revalidate: 900, expire: 3600 });
   cacheTag("organizations");
 
   const out: Record<string, OrgOverride> = {};
@@ -41,7 +41,7 @@ export type OrgLink = { orgSlug: string; section: string; postID: string; season
 
 export async function getOrgLinks(): Promise<OrgLink[]> {
   "use cache: remote";
-  cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+  cacheLife({ stale: 60, revalidate: 900, expire: 3600 });
   cacheTag("organizations");
 
   return (await safe("OrgContentLink"))

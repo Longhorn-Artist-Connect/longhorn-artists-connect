@@ -85,5 +85,7 @@ async function smallCopy(kind: Kind, id: string, index: number, checksum: string
     .resize({ width, withoutEnlargement: true })
     .webp({ quality: width >= 1600 ? 84 : 78 })
     .toBuffer();
-  return small.toString("base64");
+  const encoded = small.toString("base64");
+  console.log(`[cache-fill] img kind=${kind} w=${width} bytes=${encoded.length}`);
+  return encoded;
 }

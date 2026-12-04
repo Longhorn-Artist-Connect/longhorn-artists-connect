@@ -454,6 +454,7 @@ export async function postByID(id: string): Promise<Post | undefined> {
 export async function getAllPosts(): Promise<{ posts: Post[]; festivalBound: Set<string>; inPlaylist: Set<string> }> {
   "use cache: remote";
   cacheTag(POSTS_TAG);
+  console.log("[cache-fill] getAllPosts");
 
   const [removed, people, ...loaded] = await Promise.all([
     removedIDs(),
@@ -469,9 +470,9 @@ export async function getAllPosts(): Promise<{ posts: Post[]; festivalBound: Set
   // briefly. Without the profiles every post would count as UT's (school feeds empty out),
   // and a missing type would drop those posts from feeds and portfolios, for up to an hour.
   if (!people.complete || loaded.some((records) => records === null)) {
-    cacheLife({ stale: 30, revalidate: 30, expire: 300 });
+    cacheLife({ stale: 60, revalidate: 120, expire: 300 });
   } else {
-    cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+    cacheLife({ stale: 60, revalidate: 900, expire: 3600 });
   }
   const ok = visible(removed);
   const festivalBound = new Set(films.filter((f) => num(f, "filmFestivalBound") === 1).map((f) => f.recordName));
@@ -515,6 +516,7 @@ export async function getAllPosts(): Promise<{ posts: Post[]; festivalBound: Set
 export async function getDiscoverItems(): Promise<(Project | NexusEvent)[]> {
   "use cache: remote";
   cacheTag(POSTS_TAG);
+  console.log("[cache-fill] getDiscoverItems");
 
   const [removed, projects, events, people] = await Promise.all([
     removedIDs(),
@@ -524,9 +526,9 @@ export async function getDiscoverItems(): Promise<(Project | NexusEvent)[]> {
   ]);
   // Without the profiles every project would count as UT's, so check again soon.
   if (!people.complete) {
-    cacheLife({ stale: 30, revalidate: 30, expire: 300 });
+    cacheLife({ stale: 60, revalidate: 120, expire: 300 });
   } else {
-    cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+    cacheLife({ stale: 60, revalidate: 900, expire: 3600 });
   }
   const ok = visible(removed);
   const items = [...projects.filter(ok).map(project), ...events.filter(ok).map(event)].filter(notPlaceholder);
@@ -607,7 +609,7 @@ export const PROFILES_TAG = "profiles";
 /** Every app profile with a name, A to Z, for picking someone to feature. */
 export async function profileDirectory(): Promise<Profile[]> {
   "use cache: remote";
-  cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+  cacheLife({ stale: 60, revalidate: 900, expire: 3600 });
   cacheTag(PROFILES_TAG);
   const { byID, duplicates } = await profiles();
   return [...byID.values()]

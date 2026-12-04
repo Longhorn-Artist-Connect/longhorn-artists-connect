@@ -52,7 +52,7 @@ export async function getCreativeProfile(id: string): Promise<CreativeProfile | 
 /** Every style profile, keyed by user record name. Profiles with no style saved are skipped. */
 export async function allCreativeProfiles(): Promise<Map<string, CreativeProfile>> {
   "use cache: remote";
-  cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+  cacheLife({ stale: 60, revalidate: 900, expire: 3600 });
   cacheTag(CREATIVE_ALL_TAG);
   const out = new Map<string, CreativeProfile>();
   try {
@@ -73,7 +73,7 @@ export async function allCreativeProfiles(): Promise<Map<string, CreativeProfile
  */
 export async function allDirectoryGroups(): Promise<Map<string, Set<ProfileStyle>>> {
   "use cache: remote";
-  cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+  cacheLife({ stale: 60, revalidate: 900, expire: 3600 });
   cacheTag(CREATIVE_ALL_TAG);
   const out = new Map<string, Set<ProfileStyle>>();
   try {
