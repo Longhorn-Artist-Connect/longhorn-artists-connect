@@ -36,19 +36,25 @@ export async function GET(request: NextRequest, context: { params: Promise<{ kin
 
   try {
     // The usual case is one small cache read: no CloudKit, no download, no resizing.
-    const small = Buffer.from(await smallCopy(kind, id, index, checksum, width), "base64");
+    const encoded = await smallCopy(kind, id, index, checksum, width);
+    // An out-of-date address: nothing to resize, so go straight to the current picture.
+    if (encoded === null) return redirectToCurrent(kind, id, index);
+    const small = Buffer.from(encoded, "base64");
     return new NextResponse(new Uint8Array(small), {
       headers: { "content-type": "image/webp", "cache-control": "private, max-age=31536000, immutable" },
     });
   } catch (error) {
-    // The picture was replaced since this address was made, or resizing failed. Never
-    // leave a hole in the page: send the browser to the current full-size picture.
-    const now = await currentSource(kind, id, index).catch(() => undefined);
-    if (!now?.url) return new NextResponse(null, { status: 404 });
-    // An out-of-date address is expected; anything else is worth a line in the log.
-    if (now.key === checksum) console.error("[img]", kind, id, error instanceof Error ? error.message : error);
-    return NextResponse.redirect(now.url, { status: 302, headers: { "cache-control": "no-store" } });
+    // Resizing or the download failed, which isn't expected, so it gets a line in the log.
+    console.error("[img]", kind, id, error instanceof Error ? error.message : error);
+    return redirectToCurrent(kind, id, index);
   }
+}
+
+/** Never leave a hole in the page: send the browser to the current full-size picture. */
+async function redirectToCurrent(kind: Kind, id: string, index: number) {
+  const now = await currentSource(kind, id, index).catch(() => undefined);
+  if (!now?.url) return new NextResponse(null, { status: 404 });
+  return NextResponse.redirect(now.url, { status: 302, headers: { "cache-control": "no-store" } });
 }
 
 /** The picture's full-size link and checksum as they are now. */
@@ -71,12 +77,18 @@ async function currentSource(kind: Kind, id: string, index: number): Promise<{ u
  * the picture that post, profile, project or event has right now. A failure throws, and
  * errors aren't cached, so the next request simply tries again.
  */
-async function smallCopy(kind: Kind, id: string, index: number, checksum: string, width: number): Promise<string> {
+async function smallCopy(kind: Kind, id: string, index: number, checksum: string, width: number): Promise<string | null> {
   "use cache: remote";
   cacheLife({ stale: 3600, revalidate: 604_800, expire: 1_209_600 });
 
   const source = await currentSource(kind, id, index);
-  if (!source?.url || source.key !== checksum) throw new Error("not the current picture");
+  if (!source?.url) throw new Error("picture not found");
+  // The picture was replaced since this address was made: nothing to copy. Remember that
+  // only briefly, and without it counting as an error.
+  if (source.key !== checksum) {
+    cacheLife({ stale: 60, revalidate: 300, expire: 600 });
+    return null;
+  }
   const res = await fetch(source.url, { cache: "no-store" });
   if (!res.ok) throw new Error(`original ${res.status}`);
   const { default: sharp } = await import("sharp");

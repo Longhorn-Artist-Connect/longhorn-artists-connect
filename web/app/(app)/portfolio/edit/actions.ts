@@ -3,7 +3,7 @@
 import { updateTag } from "next/cache";
 import { currentAccount } from "@/lib/account";
 import { updateFields, uploadAsset, type CKField } from "@/lib/cloudkit/client";
-import { accountTag } from "@/lib/cloudkit/content";
+import { PROFILES_TAG, accountTag } from "@/lib/cloudkit/content";
 import { CREATIVE_ALL_TAG, creativeTag, getCreativeProfile, writeCreativeProfile } from "@/lib/cloudkit/creative";
 import { applyForPage, detailsFromForm } from "@/lib/creativeForm";
 import { myStyle } from "@/lib/myStyle";
@@ -82,6 +82,7 @@ export async function saveProfile(form: FormData): Promise<{ ok: true } | { ok: 
       error = await updateFields("UserProfile", recordName, fields);
       if (!error) {
         updateTag(accountTag(userRecordName));
+        updateTag(PROFILES_TAG);
         return { ok: false, message: "Saved everything except your status. Status needs the workStatus field added in CloudKit first." };
       }
     }
@@ -95,6 +96,8 @@ export async function saveProfile(form: FormData): Promise<{ ok: true } | { ok: 
   }
 
   updateTag(accountTag(userRecordName));
+  // Lists and cards carry the picture's checksum, so they need to see a new photo now.
+  updateTag(PROFILES_TAG);
 
   // Actor, Filmmaker and Musician Info.
   const existing = await getCreativeProfile(userRecordName);
