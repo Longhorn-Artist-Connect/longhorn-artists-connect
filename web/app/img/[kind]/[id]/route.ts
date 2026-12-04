@@ -57,9 +57,9 @@ export async function GET(request: NextRequest, context: { params: Promise<{ kin
   }
 }
 
-// The R2 file itself never changes, but this redirect is only kept for a day: if the
-// bucket's public address were ever wrong, browsers wouldn't hold on to the mistake.
-const REDIRECT_CACHE = "private, max-age=86400";
+// The R2 file never changes (its name holds the picture's checksum), so the browser may
+// keep this redirect for a year and skip the route entirely on later visits.
+const REDIRECT_CACHE = "private, max-age=31536000, immutable";
 
 /**
  * The small copy as a file in R2, named by the picture's checksum so it never goes stale:
