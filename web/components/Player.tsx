@@ -1,8 +1,10 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { justGotSound, playWithSound } from "@/lib/autoplay";
-import { takePrimed } from "@/lib/primedPlayback";
+import { AUTOPLAY_NEXT_SECONDS, useAutoplayNext } from "@/lib/autoplayNext";
+import { primePlayback, takePrimed } from "@/lib/primedPlayback";
 import { applyCropStyle, croppedAspect, parseCrop } from "@/lib/videoCrop";
 
 type MediaEl = HTMLVideoElement & {
@@ -12,6 +14,8 @@ type MediaEl = HTMLVideoElement & {
 };
 
 const HIDE_AFTER_MS = 2500;
+
+export type UpNext = { postID: string; href: string; title: string; mediaUrl: string; thumb?: string };
 
 /**
  * The video the opening click already started for this post; else the one this
@@ -59,7 +63,13 @@ export default function Player({
   onEnded,
   onPrev,
   onNext,
+  upNext,
 }: {
+  /**
+   * The post to open when this video ends (the first video in the page's "More on Nexus").
+   * With "Autoplay next" on, a short countdown runs and then it opens and plays.
+   */
+  upNext?: UpNext;
   /** Changes when a different song or video should load (e.g. the next track). A new download link for the same file keeps playing. */
   trackKey?: string | number;
   onEnded?: () => void;
@@ -94,6 +104,10 @@ export default function Player({
   const [hovering, setHovering] = useState(false);
   const [castable, setCastable] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
+  const router = useRouter();
+  const [autoplayNext, setAutoplayNext] = useAutoplayNext();
+  // Seconds left before the next video opens; null when no countdown is running.
+  const [countdown, setCountdown] = useState<number | null>(null);
   // The thumbnail's shape is a first guess; the video's own dimensions win once known.
   const [ratio, setRatio] = useState(aspect);
   // The playback crop, read by the element's setup through a ref (declared before it, so it's current first).
@@ -108,6 +122,12 @@ export default function Player({
 
   // Latest handlers for the element's listeners, which are attached once.
   const handlers = useRef({ toggle: () => {}, toggleFullscreen: () => {}, ended: () => {} });
+  const upNextRef = useRef(upNext);
+  const autoplayNextRef = useRef(autoplayNext);
+  useEffect(() => {
+    upNextRef.current = upNext;
+    autoplayNextRef.current = autoplayNext;
+  }, [upNext, autoplayNext]);
   // CloudKit hands out a fresh signed link for the same file every few minutes, so the
   // link alone can't decide when to restart. Read the latest via refs; only trackKey restarts.
   const srcRef = useRef(src);
@@ -164,7 +184,10 @@ export default function Player({
     const listeners: [string, () => void][] = [
       ["click", () => handlers.current.toggle()],
       ["dblclick", () => handlers.current.toggleFullscreen()],
-      ["play", () => setPlaying(true)],
+      ["play", () => {
+        setPlaying(true);
+        setCountdown(null);
+      }],
       ["pause", () => {
         setPlaying(false);
         applyPendingSrc(el);
@@ -301,8 +324,35 @@ export default function Player({
   }
 
   useEffect(() => {
-    handlers.current = { toggle, toggleFullscreen, ended: () => onEnded?.() };
+    handlers.current = {
+      toggle,
+      toggleFullscreen,
+      ended: () => {
+        onEnded?.();
+        if (upNextRef.current && autoplayNextRef.current) setCountdown(AUTOPLAY_NEXT_SECONDS);
+      },
+    };
   });
+
+  // The "Up next" countdown: one tick a second, then open the next post.
+  useEffect(() => {
+    if (countdown === null) return;
+    const t = setTimeout(() => {
+      if (countdown > 1) return setCountdown(countdown - 1);
+      const next = upNextRef.current;
+      setCountdown(null);
+      if (next && autoplayNextRef.current) openNext(next);
+    }, 1000);
+    return () => clearTimeout(t);
+    // openNext only uses the router and module state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [countdown]);
+
+  function openNext(next: UpNext) {
+    // Starts the next video's element now so it can play with sound once its page opens.
+    primePlayback(next.postID, next.mediaUrl);
+    router.push(next.href);
+  }
 
   function cast() {
     const el = media.current;
@@ -358,6 +408,38 @@ export default function Player({
         )}
         <div ref={slot} className="absolute inset-0" />
       </div>
+
+      {/* Up next: counts down after the video ends, then opens the next one. */}
+      {countdown !== null && upNext && autoplayNext && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/80 px-6 text-center text-white">
+          <p className="text-sm uppercase tracking-wide text-white/70">Up next</p>
+          {upNext.thumb && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={upNext.thumb} alt="" className="max-h-[30%] rounded-lg object-cover" />
+          )}
+          <p className="line-clamp-2 max-w-md text-lg font-semibold">{upNext.title}</p>
+          <p className="text-sm text-white/80" aria-live="polite">Playing in {countdown}…</p>
+          <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={() => setCountdown(null)}
+              className="rounded-full border border-white/40 px-5 py-2 text-sm font-semibold hover:bg-white/15"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCountdown(null);
+                openNext(upNext);
+              }}
+              className="rounded-full bg-white px-5 py-2 text-sm font-semibold text-black hover:bg-white/85"
+            >
+              Play now
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom gradient + controls, YouTube-style */}
       <div
@@ -445,6 +527,25 @@ export default function Player({
           </span>
 
           <div className="ml-auto flex items-center gap-1">
+            {upNext && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoplayNext}
+                onClick={() => {
+                  setAutoplayNext(!autoplayNext);
+                  setCountdown(null);
+                }}
+                title={`Autoplay is ${autoplayNext ? "on" : "off"}`}
+                aria-label="Autoplay next"
+                className="flex h-10 items-center gap-2 rounded-full px-2 text-xs transition hover:bg-white/15"
+              >
+                <span className="hidden sm:inline">Autoplay</span>
+                <span className={`relative h-4 w-8 rounded-full transition-colors ${autoplayNext ? "bg-brand" : "bg-white/35"}`}>
+                  <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${autoplayNext ? "left-[18px]" : "left-0.5"}`} />
+                </span>
+              </button>
+            )}
             {castable && (
               <IconButton label="AirPlay / Cast" onClick={cast}>
                 <path d="M6 17H4.5A1.5 1.5 0 0 1 3 15.5v-9A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v9a1.5 1.5 0 0 1-1.5 1.5H18" />

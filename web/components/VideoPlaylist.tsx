@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import type { PlaylistVideo } from "@/lib/mockContent";
-import Player from "./Player";
+import Player, { type UpNext } from "./Player";
 import { usePlaylist } from "./PlaylistContext";
 
 /**
@@ -18,7 +18,10 @@ export default function VideoPlaylist({
   aspect,
   crop,
   autoStart = false,
+  upNext,
 }: {
+  /** Opens after the last video ends (the page's first video in "More on Nexus"). */
+  upNext?: UpNext;
   /** The post's own first video's playback crop. */
   crop?: string;
   /** `postID` is set for a video that is an existing post added to the playlist. */
@@ -56,6 +59,7 @@ export default function VideoPlaylist({
         aspect={aspect}
         crop={at === 0 && !videos[0].postID ? crop : undefined}
         autoStart={started}
+        upNext={at === count - 1 ? upNext : undefined}
         onEnded={() => at < count - 1 && go(at + 1)}
         onPrev={at > 0 ? () => go(at - 1) : undefined}
         onNext={at < count - 1 ? () => go(at + 1) : undefined}

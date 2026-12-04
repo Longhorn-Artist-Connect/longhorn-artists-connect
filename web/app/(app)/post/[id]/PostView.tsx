@@ -16,7 +16,7 @@ import { schoolSlugForName, type School } from "@/lib/schools";
 import { detailsFor, type Credit } from "@/lib/postDetails";
 import { studioHref } from "@/lib/studioLink";
 import PostMedia from "@/components/PostMedia";
-import Player from "@/components/Player";
+import Player, { type UpNext } from "@/components/Player";
 import MusicPlayer from "@/components/MusicPlayer";
 import VideoPlaylist from "@/components/VideoPlaylist";
 import { PlaylistProvider } from "@/components/PlaylistContext";
@@ -71,6 +71,19 @@ export default async function PostView({ id, school }: { id: string; school?: Sc
   // From a school's feed, that school's posts come first.
   const more = (school ? related.filter(atSchool).concat(related.filter((p) => !atSchool(p))) : related).slice(0, 6);
 
+  // What autoplays after a video: the first video post in this page's "More on Nexus", opened the way its link is.
+  const nextPost = more.find((p) => p.videoUrl);
+  const nextSlug = nextPost && atSchool(nextPost) ? school?.slug : undefined;
+  const upNext: UpNext | undefined = nextPost?.videoUrl
+    ? {
+        postID: nextPost.id,
+        href: nextSlug ? `/school/${nextSlug}/post/${nextPost.id}` : `/post/${nextPost.id}`,
+        title: nextPost.title,
+        mediaUrl: nextPost.videoUrl,
+        thumb: nextPost.thumbnailUrl ? thumbSrc(nextPost) : undefined,
+      }
+    : undefined;
+
   // A showcase (several videos): its Cast lists who's in each video, highlights whoever is
   // playing and switches the player to anyone picked. Pictures come from the post's credits.
   const playlist = post.videos && post.videos.length > 1 ? post.videos : undefined;
@@ -109,9 +122,9 @@ export default async function PostView({ id, school }: { id: string; school?: Sc
       <PlaylistProvider key={post.id} count={playlist?.length ?? 0} autoStart>
       <div className="min-w-0 flex-1">
         {playlist ? (
-          <VideoPlaylist key={post.id} postID={post.id} videos={playlist} poster={post.thumbnailUrl} aspect={post.aspect} crop={post.videoCrop} autoStart />
+          <VideoPlaylist key={post.id} postID={post.id} videos={playlist} poster={post.thumbnailUrl} aspect={post.aspect} crop={post.videoCrop} autoStart upNext={upNext} />
         ) : post.videoUrl ? (
-          <Player key={post.id} postID={post.id} src={post.videoUrl} poster={post.thumbnailUrl} aspect={post.aspect} crop={post.videoCrop} autoStart />
+          <Player key={post.id} postID={post.id} src={post.videoUrl} poster={post.thumbnailUrl} aspect={post.aspect} crop={post.videoCrop} autoStart upNext={upNext} />
         ) : post.tracks ? (
           <MusicPlayer key={post.id} tracks={post.tracks} poster={post.thumbnailUrl} aspect={post.aspect} firstDuration={post.duration} autoStart />
         ) : post.audioUrl ? (
