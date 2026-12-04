@@ -27,18 +27,6 @@ import EditPostLink from "@/components/EditPostLink";
 import PostActions from "@/components/PostActions";
 import Timecode from "@/components/Timecode";
 
-/** A new random value per request. This page renders on the server per request, so it differs on every reload. */
-function freshSalt(): string {
-  return Math.random().toString(36);
-}
-
-/** A scrambled number from text (FNV-1a), used to put posts in a shuffled order. */
-function seedOf(text: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
-  return h >>> 0;
-}
-
 /** One row per person: someone credited twice in a group gets both roles on their row. */
 function mergeRoles(credits: Credit[]): Credit[] {
   const rows = new Map<string, Credit>();
@@ -78,12 +66,8 @@ export default async function PostView({ id, school }: { id: string; school?: Sc
   const originals = post.images ?? [];
   const gallery = gallerySources(post);
   const pictures = playsMedia ? [] : gallery.length ? gallery : post.thumbnailUrl ? [post.thumbnailUrl] : [];
-  // Same-kind posts lead, then the rest. Each group is shuffled afresh on every load, so the
-  // list (and the video that autoplays next) isn't the feed's first six each time.
-  const salt = freshSalt();
-  const shuffled = (posts: Post[]) => posts.map((p) => [seedOf(`${salt}:${p.id}`), p] as const).sort((x, y) => x[0] - y[0]).map(([, p]) => p);
-  const related = shuffled(feed.filter((p) => p.id !== post.id && p.category === post.category))
-    .concat(shuffled(feed.filter((p) => p.id !== post.id && p.category !== post.category)));
+  const related = feed.filter((p) => p.id !== post.id && p.category === post.category)
+    .concat(feed.filter((p) => p.category !== post.category));
   // From a school's feed, that school's posts come first.
   const more = (school ? related.filter(atSchool).concat(related.filter((p) => !atSchool(p))) : related).slice(0, 6);
 
