@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { cacheLife } from "next/cache";
 import { NextResponse, type NextRequest } from "next/server";
 import { GUEST_COOKIE, SESSION_COOKIE, decodeSession, hasGuestPass } from "@/lib/session";
 import { getAllPosts, getDiscoverItems, isCloudKitConfigured, profileImageSource } from "@/lib/cloudkit/content";
+import { isR2Configured, objectSize, publicURLFor, putObject } from "@/lib/r2";
 import { ALLOWED_WIDTHS } from "@/lib/smallImage";
 
 // GET /img/t/<post ID>?w=480&v=<checksum>        a post's thumbnail
@@ -35,6 +37,11 @@ export async function GET(request: NextRequest, context: { params: Promise<{ kin
   const width = ALLOWED_WIDTHS.reduce((best, w) => (Math.abs(w - asked) < Math.abs(best - asked) ? w : best));
 
   try {
+    // With R2 set up, the small copy lives there for good (it survives deploys, unlike the
+    // cache) and the browser is sent to its public address: this route moves no image bytes.
+    if (isR2Configured() && /^[\w-]{1,100}$/.test(id)) {
+      return await viaR2(kind, id, index, checksum, width);
+    }
     // The usual case is one small cache read: no CloudKit, no download, no resizing.
     const encoded = await smallCopy(kind, id, index, checksum, width);
     // An out-of-date address: nothing to resize, so go straight to the current picture.
@@ -48,6 +55,42 @@ export async function GET(request: NextRequest, context: { params: Promise<{ kin
     console.error("[img]", kind, id, error instanceof Error ? error.message : error);
     return redirectToCurrent(kind, id, index);
   }
+}
+
+// The R2 file itself never changes, but this redirect is only kept for a day: if the
+// bucket's public address were ever wrong, browsers wouldn't hold on to the mistake.
+const REDIRECT_CACHE = "private, max-age=86400";
+
+/**
+ * The small copy as a file in R2, named by the picture's checksum so it never goes stale:
+ * make it the first time it's asked for, then just point the browser at it.
+ */
+async function viaR2(kind: Kind, id: string, index: number, checksum: string, width: number) {
+  const name = createHash("sha1").update(checksum).digest("hex").slice(0, 24);
+  // Only a gallery has several pictures per ID; ignoring `i` elsewhere keeps one file per picture.
+  const place = kind === "g" ? index : 0;
+  const key = `img/${kind}/${id}/${place}-${width}-${name}.webp`;
+  if ((await objectSize(key)) === null) {
+    const source = await currentSource(kind, id, index);
+    if (!source?.url) throw new Error("picture not found");
+    // The picture was replaced since this address was made: use the current one as it is.
+    if (source.key !== checksum) return NextResponse.redirect(source.url, { status: 302, headers: { "cache-control": "no-store" } });
+    await putObject(key, await resize(source.url, width), "image/webp");
+    console.log(`[r2-img] stored kind=${kind} w=${width}`);
+  }
+  return NextResponse.redirect(publicURLFor(key), { status: 302, headers: { "cache-control": REDIRECT_CACHE } });
+}
+
+/** A downloaded picture shrunk to `width` as WebP. */
+async function resize(url: string, width: number): Promise<Buffer> {
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error(`original ${res.status}`);
+  const { default: sharp } = await import("sharp");
+  return sharp(Buffer.from(await res.arrayBuffer()))
+    .rotate() // apply the camera's orientation before the EXIF data is dropped
+    .resize({ width, withoutEnlargement: true })
+    .webp({ quality: width >= 1600 ? 84 : 78 })
+    .toBuffer();
 }
 
 /** Never leave a hole in the page: send the browser to the current full-size picture. */
@@ -89,15 +132,7 @@ async function smallCopy(kind: Kind, id: string, index: number, checksum: string
     cacheLife({ stale: 60, revalidate: 300, expire: 600 });
     return null;
   }
-  const res = await fetch(source.url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`original ${res.status}`);
-  const { default: sharp } = await import("sharp");
-  const small = await sharp(Buffer.from(await res.arrayBuffer()))
-    .rotate() // apply the camera's orientation before the EXIF data is dropped
-    .resize({ width, withoutEnlargement: true })
-    .webp({ quality: width >= 1600 ? 84 : 78 })
-    .toBuffer();
-  const encoded = small.toString("base64");
+  const encoded = (await resize(source.url, width)).toString("base64");
   console.log(`[cache-fill] img kind=${kind} w=${width} bytes=${encoded.length}`);
   return encoded;
 }

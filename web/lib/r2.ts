@@ -57,7 +57,7 @@ const SERVICE = "s3";
 /** RFC 3986 encoding, as S3 signing expects (encodeURIComponent leaves !'()* alone). */
 const encode = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 const encodePath = (key: string) => key.split("/").map(encode).join("/");
-const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 const hmac = (key: string | Buffer, data: string) => createHmac("sha256", key).update(data).digest();
 
 function stamps(now: Date) {
@@ -141,7 +141,7 @@ function endpoint(c: R2Config) {
   return { host: `${c.accountID}.r2.cloudflarestorage.com`, accessKeyID: c.accessKeyID, secret: c.secret };
 }
 
-async function send(method: string, key: string, query: Record<string, string>, body = "", extra: Record<string, string> = {}): Promise<Response> {
+async function send(method: string, key: string, query: Record<string, string>, body: string | Uint8Array = "", extra: Record<string, string> = {}): Promise<Response> {
   const c = config();
   if (!c) throw new Error("R2 isn't configured.");
   const { host } = endpoint(c);
@@ -156,7 +156,7 @@ async function send(method: string, key: string, query: Record<string, string>, 
   return fetch(`https://${host}${path}${qs ? `?${qs}` : ""}`, {
     method,
     headers: { ...sendHeaders, authorization: `AWS4-HMAC-SHA256 Credential=${c.accessKeyID}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}` },
-    body: body || undefined,
+    body: body.length ? (body as BodyInit) : undefined,
     cache: "no-store",
   });
 }
@@ -265,6 +265,17 @@ export async function getObject(key: string): Promise<{ bytes: Uint8Array; conte
   const res = await send("GET", key, {});
   if (!res.ok) throw new Error(`R2 read failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
   return { bytes: new Uint8Array(await res.arrayBuffer()), contentType: res.headers.get("content-type") || "application/octet-stream" };
+}
+
+/**
+ * Stores a small file (a resized picture) at `key`. It never changes once written, so the
+ * public copy may be kept by browsers and Cloudflare for a year.
+ */
+export async function putObject(key: string, bytes: Uint8Array, contentType: string): Promise<void> {
+  await check(
+    await send("PUT", key, {}, bytes, { "content-type": contentType, "cache-control": "public, max-age=31536000, immutable" }),
+    "store file",
+  );
 }
 
 export async function deleteObject(key: string): Promise<void> {
