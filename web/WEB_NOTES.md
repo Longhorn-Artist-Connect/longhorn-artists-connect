@@ -281,8 +281,8 @@ npm run dev        # http://localhost:3000
   96 px, named by the file's checksum so the address never changes and browsers keep their copy.
   Post pages still show the full-size originals. If resizing fails the route redirects to the original.
   R2 copies (2026-12-04): when the R2 settings are present, each small copy is stored once in R2 as
-  `img/<kind>/<id>/<place>-<width>-<checksum hash>.webp` and `/img` just redirects to its public address (kept by
-  browsers for a year). Cache fills no longer write ISR data and the copies survive
+  `img/<kind>/<id>/<place>-<width>-<checksum hash>.webp` and `/img` just redirects to its public address (browsers keep
+  the redirect a day for the rollout; raise REDIRECT_CACHE to a year once confirmed). Cache fills no longer write ISR data and the copies survive
   deploys. Without R2 settings it falls back to the old `use cache: remote` copy. Public links skip the sign-in check.
   `[r2-img] stored` and `[cache-fill]` log lines show which path is writing.
 - The site-wide CloudKit lists (`getAllPosts`, `getDiscoverItems`, `profileDirectory`,
